@@ -48,13 +48,9 @@ pub fn make_contiguous<F: FnMut(Progress) + ?Sized>(
         Ok(outcome) if outcome.fragments.contiguous => Ok(outcome),
         Ok(outcome) => {
             #[cfg(windows)]
-            {
-                if elevation() == Elevation::Elevated {
-                    if consolidate_free_space(path).is_ok() {
-                        if let Some(moved) = try_move_file(path)? {
-                            return Ok(moved);
-                        }
-                    }
+            if elevation() == Elevation::Elevated && consolidate_free_space(path).is_ok() {
+                if let Some(moved) = try_move_file(path)? {
+                    return Ok(moved);
                 }
             }
             if elevation() == Elevation::NotElevated {
@@ -177,7 +173,7 @@ fn try_move_file(path: &Path) -> Result<Option<DefragOutcome>, Error> {
 
 #[cfg(windows)]
 fn move_clusters(path: &Path) -> Result<(), Error> {
-    use crate::platform::fragments::{parse_retrieval_pointers, FreeRunCursor};
+    use crate::platform::fragments::parse_retrieval_pointers;
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::Storage::FileSystem::{
@@ -304,22 +300,25 @@ fn move_clusters(path: &Path) -> Result<(), Error> {
 }
 
 #[cfg(windows)]
+type FileHandle = windows_sys::Win32::Foundation::HANDLE;
+
+#[cfg(windows)]
+type RetrievalQuery =
+    dyn Fn(FileHandle, &i64, &mut [u8]) -> (i32, u32, Option<Vec<RetrievedExtent>>);
+
+#[cfg(windows)]
+type BitmapQuery = dyn Fn(FileHandle, &i64, &mut [u8]) -> (i32, u32);
+
+#[cfg(windows)]
+type MoveClusters = dyn Fn(FileHandle, FileHandle, i64, i64, u32) -> i32;
+
+#[cfg(windows)]
 unsafe fn move_with_handles(
-    file_handle: windows_sys::Win32::Foundation::HANDLE,
-    volume_handle: windows_sys::Win32::Foundation::HANDLE,
-    retrieval: &dyn Fn(
-        windows_sys::Win32::Foundation::HANDLE,
-        &i64,
-        &mut [u8],
-    ) -> (i32, u32, Option<Vec<RetrievedExtent>>),
-    bitmap: &dyn Fn(windows_sys::Win32::Foundation::HANDLE, &i64, &mut [u8]) -> (i32, u32),
-    move_file: &dyn Fn(
-        windows_sys::Win32::Foundation::HANDLE,
-        windows_sys::Win32::Foundation::HANDLE,
-        i64,
-        i64,
-        u32,
-    ) -> i32,
+    file_handle: FileHandle,
+    volume_handle: FileHandle,
+    retrieval: &RetrievalQuery,
+    bitmap: &BitmapQuery,
+    move_file: &MoveClusters,
 ) -> Result<(), Error> {
     let mut buffer = vec![0u8; 16 + 1024 * 16];
     let mut start = 0i64;
@@ -327,12 +326,12 @@ unsafe fn move_with_handles(
     loop {
         let (ok, returned, parsed) = retrieval(file_handle, &start, &mut buffer);
         let batch = parsed.unwrap_or_default();
+        if batch.is_empty() && ok == 0 {
+            return Err(Error::unsupported(
+                "The file's cluster map could not be read.",
+            ));
+        }
         if batch.is_empty() {
-            if ok == 0 {
-                return Err(Error::unsupported(
-                    "The file's cluster map could not be read.",
-                ));
-            }
             break;
         }
         start = batch.last().map(|extent| extent.next_vcn).unwrap_or(start);
