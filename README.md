@@ -1,2 +1,164 @@
-# iodd-drive-tool
-Self-contained cross-platform GUI tool for creating and converting iODD virtual drive images
+# iODD Drive Tool
+
+Self-contained desktop tool for creating and converting virtual drive images that an iODD enclosure can mount. It is a single Rust + Slint program: no .NET, no WebView2, and no VC++ redistributable on Windows.
+
+The tool creates **blank** images only. It does not format them. The enclosure mounts the image, and the computer that uses the virtual drive formats it afterward.
+
+## Image types
+
+### Current enclosures (ST400, ST300, Mini, Mini Pro)
+
+The data partition may be NTFS, exFAT, or FAT32. The tool shows which filesystem it detected and refuses a file that the filesystem cannot store (a file of 4 GiB or larger on FAT32).
+
+| File | Bytes | What the enclosure presents |
+| --- | --- | --- |
+| `.rmd` | Fixed VHD of size N, plus a 512-byte footer | Removable USB flash drive |
+| `.vhd` | Fixed VHD of size N, plus a 512-byte footer | Fixed USB hard disk |
+| `.ima` | Raw 1,474,560 bytes (80 cylinders, 2 heads, 18 sectors, 512-byte sectors) | Floppy |
+
+Write protection is not a property of the file. On these enclosures it is **Mode Setting → key 5**. The Create tab says so, and there is no read-only toggle in the tool.
+
+Each folder can hold 32 items. Images are limited to 2040 GiB, the fixed-VHD ceiling. This tool does not create or convert ISO or other optical images.
+
+### Legacy 2531 and 2541
+
+- **2531** keeps its data partition on FAT32, so every image must stay under 4 GiB. Virtual hard disks are fixed VHD. `.rmd` removable presentation and exFAT belong to the later enclosures. A fixed `.vhd` from this tool still mounts when the file fits.
+- **2541** adds NTFS, so images can pass 4 GiB. It is still the older firmware line. Treat `.rmd` and exFAT as ST300/ST400 behavior. The bytes this tool writes for `.vhd` are a spec-compliant fixed VHD.
+
+## Hard requirements
+
+- **Blank images only.** Creation writes zeros and, for `.vhd` and `.rmd`, a fixed VHD footer. There is no formatting step.
+- **Create is one screen with three inputs:** image type, size, save folder, and file name. The extension is fixed. Floppy size is locked at 1.44 MB.
+- **Convert inspects the bytes,** then offers only the conversions that image can actually take.
+- **Fragmentation can be checked and repaired** without throwing the file away. Windows can move clusters with `FSCTL_MOVE_FILE`. Every platform can rewrite through a verified copy.
+- **Code stays split.** `src/core/` is pure logic with no `unsafe` and no UI. `src/platform/` is allocation, volume info, fragment counts, and defrag. `ui/` plus `src/app.rs` is the Slint screen and a thin controller.
+- **Style is one style.** `cargo fmt` and `cargo clippy --all-targets -- -D warnings` are the bar.
+- **The Windows exe is portable.** `.cargo/config.toml` sets `-C target-feature=+crt-static` for `x86_64-pc-windows-msvc` and `aarch64-pc-windows-msvc`. Release builds use `opt-level = "z"`, LTO, one codegen unit, stripped symbols, and `panic = "abort"`.
+- **The window does not need a GPU.** The binary links Slint's winit backend and software renderer (`backend-winit` + `renderer-software`) and selects that renderer at startup, so a VM, an RDP session, or a basic display driver still opens the window. File dialogs use `rfd` with the `xdg-portal` backend on Linux, so GTK is not a requirement.
+- **Slint's desktop license.** The About dialog includes the upstream **Made with Slint** mark, and the window footer says the same.
+
+Long disk work runs on a background thread. Progress (bytes written, percentage, cancel) is posted to the UI with `slint::invoke_from_event_loop`.
+
+## Create
+
+1. Pick **Flash drive (`.RMD`)**, **Hard drive (`.VHD`)**, or **Floppy (`.IMA`)**.
+2. Enter a size. `K`, `M`, `G`, `T` and `KiB`/`MiB`/`GiB`/`TiB` (and the `KB`/`MB`/`GB`/`TB` spellings) are powers of 1024. Decimals are allowed. Values of at least 1 MiB round up to a whole MiB. Below 1 MiB and above 2040 GiB are rejected. The exact byte count is shown under the field. Floppy ignores the field and uses 1,474,560 bytes.
+3. Choose a folder. The tool shows free space and the host filesystem (NTFS, exFAT, FAT32, APFS, ext4, and the other names it recognizes).
+4. Type a file name. The extension is a fixed suffix.
+
+Create stays disabled, with a reason, when the name is empty or invalid, the size does not fit in free space, the file would be at least 4 GiB on FAT32, or the folder already has 32 items and the file is new. An existing file asks before it is overwritten.
+
+The file is preallocated to its full size (Windows `SetFileInformationByHandle(FileAllocationInfo)` and `SetEndOfFile`, Linux `fallocate`, macOS `F_PREALLOCATE` with `F_ALLOCATECONTIG | F_ALLOCATEALL`), then filled with zeros in 8 MiB chunks. `.vhd` and `.rmd` get a 512-byte big-endian fixed VHD footer: cookie `conectix`, features `0x00000002`, version `0x00010000`, data offset `0xFFFFFFFFFFFFFFFF`, seconds since 2000-01-01 UTC, creator `win ` / `0x000A0000` / `0x5769326B`, size N, spec CHS geometry, disk type 2, a random UUID, and a one's-complement checksum. The tool syncs, renames the temp file into place, and reports `Contiguous (1 extent) ✓` or the fragment count, with a one-click contiguous rewrite when the file is fragmented.
+
+## Convert
+
+Load a file with the picker or paste a path. Detection reads the contents:
+
+- VHD footer at the last 512 bytes, and a legacy 511-byte footer, including the checksum and disk type (2 fixed, 3 dynamic with a `cxsparse` header, 4 differencing).
+- `vhdxfile`, sparse VMDK `KDMV`, and a VMDK text descriptor.
+- Standard floppy sizes (160K, 180K, 320K, 360K, 720K, 1.2M, 1.44M, 2.88M, DMF) when the image is all zeros or has a BIOS parameter block.
+- Sector 0 of the payload: MBR, GPT, NTFS, exFAT, FAT12/16/32, or blank.
+
+The summary shows format, virtual size, contents, iODD role, and fragment count. Only viable actions are listed.
+
+**Rename, no copy**
+
+- Fixed VHD `.vhd` ↔ `.rmd`
+- A fixed VHD renamed to `.vmdk` → `.vhd` or `.rmd`
+- Raw floppy `.img` / `.vfd` / `.bif` / `.flp` → `.ima`
+
+**New contiguous file, original kept**
+
+- 512-byte-aligned raw image, not a floppy, at most 2040 GiB → fixed `.vhd` or `.rmd`
+- Fixed `.vhd` / `.rmd` → raw `.dsk` without the footer
+- Dynamic `.vhd` → fixed `.vhd` or `.rmd` (block bitmaps expanded, unused blocks written as zeros)
+- A fragmented iODD image → rewrite contiguous
+
+When nothing applies, the screen says why: already an iODD `.ima` with no other label, not 512-byte aligned, bad VHD checksum, sparse VMDK, differencing image without its parent, VHDX (including 4K-sector images), or a disk over 2040 GiB that can only be a `.dsk`.
+
+## Defragmentation
+
+`src/platform/fragments.rs` counts extents:
+
+- Windows: `FSCTL_GET_RETRIEVAL_POINTERS` on a normal read handle
+- Linux: `FS_IOC_FIEMAP`
+- macOS: `F_LOG2PHYS_EXT`
+
+`src/platform/defrag.rs` repairs a single file:
+
+- Windows looks for a free run in `FSCTL_GET_VOLUME_BITMAP` and moves the file's clusters with `FSCTL_MOVE_FILE`. That needs a volume handle, which usually means an elevated process. If the process is not elevated, the tool says so and can relaunch itself with `runas`. When no single free run exists and the process is elevated, it may run `defrag.exe <drive>: /X` once and retry.
+- Linux and macOS (and Windows, when a cluster move is not available) preallocate a new file, copy, fsync, compare every byte, and only then replace the original. If the filesystem will not hand out a better layout, the original stays and the message says the host does not expose online block movement.
+
+## Architecture
+
+```
+src/core/        size parser, VHD footer, detection, create, convert
+src/platform/    preallocate, volume info, extent counts, defrag
+src/app.rs       Slint callbacks and the worker thread
+ui/*.slint       layout, Fluent style, light and dark palette
+```
+
+`core` does not call the windowing system. `forbid(unsafe_code)` is set on that module. Platform `unsafe` is limited to the allocation and ioctl calls.
+
+## Build
+
+Stable Rust 1.95 or newer.
+
+```bash
+cargo test
+cargo clippy --all-targets -- -D warnings
+cargo build --release
+```
+
+Linux packages used by the software renderer and winit:
+
+```bash
+sudo apt install pkg-config libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libfontconfig1-dev
+```
+
+Windows and macOS use the system windowing libraries. The release binary on Windows is one `.exe`. macOS release builds are separate arm64 and x86_64 `.app` bundles, each in a zip and a dmg. They are not universal.
+
+The shipped version string is `IODD_RELEASE_VERSION` when that environment variable is set at compile time. Otherwise the binary reports `VERSION.txt`.
+
+## Versioning
+
+Release versions are Chicago time, zero-padded `YYYY.MM.DD.BB`, for example `2026.12.11.01`. Git tags are `v2026.12.11.01`.
+
+`VERSION.txt` stays `0.0.0-dev` until a tag is actually shipped. Do not bump it for a commit. `scripts/next-version` prints the next build for today in `America/Chicago` from existing `vYYYY.MM.DD.BB` tags and GitHub releases. `python3 scripts/next-version --self-test` checks the padding and the Chicago date line. `python3 scripts/next-version --from-tag v2026.12.11.01` accepts a tag only when it is already zero-padded.
+
+## CI first
+
+GitHub Actions compiles, tests, and uploads artifacts. A local machine is for looking at the window and for a Linux smoke test, not for producing the release binaries.
+
+| Workflow | When | What |
+| --- | --- | --- |
+| `.github/workflows/ci.yml` | push to `main`, pull requests | `cargo fmt --check`, `clippy -D warnings`, `cargo test`, release build |
+| `.github/workflows/release.yml` | tag `vYYYY.MM.DD.BB`, or a manual run | same checks, then publish the six artifacts |
+
+Runners, one job each:
+
+- Windows x64: `windows-latest` (`x86_64-pc-windows-msvc`)
+- Windows ARM64: `windows-11-arm` (`aarch64-pc-windows-msvc`, CRT statically linked)
+- Linux x64: `ubuntu-22.04`
+- Linux ARM64: `ubuntu-22.04-arm`
+- macOS ARM64: `macos-15`
+- macOS x64: `macos-15-intel`
+
+Pull-request and push CI never signs or notarizes. The macOS artifacts there are unsigned `.app` bundles in a zip and a dmg. The release workflow signs, notarizes, and staples the arm64 and x64 apps and dmgs with `Developer ID Application: BRANDON BROWNING STONE (K6N4J68LTY)`, `--options runtime --timestamp`, `notarytool submit --wait`, and `stapler`. Nested Mach-O files are signed before the `.app`. The notary zip is `ditto -c -k --keepParent`; the zip that is published is made again after the app is stapled. Certificate import is `scripts/import-apple-signing-cert.sh`, using `APPLE_CERTIFICATE_BASE64`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, and `APPLE_TEAM_ID`.
+
+Release file names:
+
+- `iodd-drive-tool-<version>-windows-x64.exe`
+- `iodd-drive-tool-<version>-windows-arm64.exe`
+- `iodd-drive-tool-<version>-macos-arm64.zip` and `.dmg`
+- `iodd-drive-tool-<version>-macos-x64.zip` and `.dmg`
+- `iodd-drive-tool-<version>-linux-x64.tar.gz`
+- `iodd-drive-tool-<version>-linux-arm64.tar.gz`
+
+## Tests
+
+Unit tests live next to the parsers in `src/core/` (size text, VHD footer and CHS vectors, checksums, the 511-byte footer, detection). `tests/images.rs` creates real files: a 1,474,560-byte `.ima`, `.vhd` and `.rmd` of N+512 bytes with a valid footer, a non-sparse check, a 9 MiB chunk-boundary image, cancellation, the 32-item folder limit, raw ↔ fixed VHD round trip, instant rename, dynamic VHD expansion, and the no-conversion cases.
+
+## License
+
+The application code is MIT. See `LICENSE`. The UI is built with [Slint](https://slint.dev/) under its royalty-free desktop license, and the About dialog carries the Made with Slint credit.

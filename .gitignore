@@ -1,0 +1,7 @@
+/target
+/dist
+**/*.partial
+**/*.iodd-tmp
+.DS_Store
+*.dmg
+*.app
