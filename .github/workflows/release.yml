@@ -175,6 +175,7 @@ jobs:
       - name: Create GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           VERSION: ${{ needs.version.outputs.version }}
         run: |
           set -euo pipefail
@@ -199,10 +200,18 @@ jobs:
           print()
           print("VERSION.txt in the repository stays 0.0.0-dev. This tag is the shipped version.")
           PY
+          # gh release create still runs `git tag --list` when only GH_REPO is set.
+          # --repo skips that lookup so this job does not need a checkout.
+          create_args=(
+            --repo "${GH_REPO}"
+            --title "iODD Drive Tool ${VERSION}"
+            --notes-file notes.md
+          )
+          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
+            create_args+=(--target "${{ github.sha }}")
+          fi
           if gh release view "${tag}" >/dev/null 2>&1; then
             gh release upload "${tag}" release/* --clobber
           else
-            gh release create "${tag}" release/* \
-              --title "iODD Drive Tool ${VERSION}" \
-              --notes-file notes.md
+            gh release create "${tag}" release/* "${create_args[@]}"
           fi
