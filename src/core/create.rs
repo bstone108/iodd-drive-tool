@@ -1,0 +1,187 @@
+use crate::core::error::Error;
+use crate::core::limits::{FLOPPY_144_BYTES, MAX_DISK_BYTES, MIB, MIN_DISK_BYTES, SECTOR_BYTES};
+use crate::core::names::{file_name, normalize_stem, validate_stem};
+use crate::core::progress::Progress;
+use crate::core::validate::{ImageKind, VolumeFacts};
+use crate::core::vhd::VhdFooter;
+use crate::platform::{extent_report, volume_facts, write_preallocated, ExtentReport};
+use std::fs::File;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+
+#[derive(Clone, Debug)]
+pub struct CreateRequest {
+    pub kind: ImageKind,
+    pub virtual_bytes: u64,
+    pub directory: PathBuf,
+    pub stem: String,
+    pub overwrite: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct CreateOutcome {
+    pub path: PathBuf,
+    pub file_bytes: u64,
+    pub virtual_bytes: u64,
+    pub fragments: Option<ExtentReport>,
+    pub fragment_error: Option<String>,
+}
+
+/// Create a blank iODD image. The file is preallocated, filled with zeros,
+/// and given a fixed VHD footer for `.vhd` and `.rmd`. Nothing is formatted.
+pub fn create_blank_image<F: FnMut(Progress) + ?Sized>(
+    request: &CreateRequest,
+    cancel: &AtomicBool,
+    progress: &mut F,
+) -> Result<CreateOutcome, Error> {
+    let prepared = prepare(request)?;
+    let facts = volume_facts(&request.directory, &prepared.path)?;
+    check_volume(
+        &facts,
+        prepared.file_bytes,
+        request.overwrite,
+        &prepared.path,
+    )?;
+
+    let virtual_bytes = prepared.virtual_bytes;
+    let file_bytes = prepared.file_bytes;
+    let kind = request.kind;
+    let written = write_preallocated(
+        &request.directory,
+        &prepared.file_name,
+        file_bytes,
+        request.overwrite,
+        cancel,
+        progress,
+        |file, progress| write_image(file, kind, virtual_bytes, file_bytes, cancel, progress),
+    )?;
+
+    let (fragments, fragment_error) = match extent_report(&written) {
+        Ok(report) => (Some(report), None),
+        Err(err) => (None, Some(err.to_string())),
+    };
+    Ok(CreateOutcome {
+        path: written,
+        file_bytes,
+        virtual_bytes,
+        fragments,
+        fragment_error,
+    })
+}
+
+struct Prepared {
+    file_name: String,
+    path: PathBuf,
+    virtual_bytes: u64,
+    file_bytes: u64,
+}
+
+fn prepare(request: &CreateRequest) -> Result<Prepared, Error> {
+    let stem = normalize_stem(&request.stem);
+    validate_stem(&stem).map_err(Error::invalid)?;
+    let virtual_bytes = match request.kind {
+        ImageKind::Floppy => {
+            if request.virtual_bytes != FLOPPY_144_BYTES {
+                return Err(Error::invalid(
+                    "Floppy images are fixed at 1,474,560 bytes.",
+                ));
+            }
+            FLOPPY_144_BYTES
+        }
+        ImageKind::Flash | ImageKind::Hard => {
+            if request.virtual_bytes < MIN_DISK_BYTES || request.virtual_bytes > MAX_DISK_BYTES {
+                return Err(Error::invalid(
+                    "Disk images must be from 1 MiB through 2040 GiB.",
+                ));
+            }
+            if !request.virtual_bytes.is_multiple_of(MIB)
+                || !request.virtual_bytes.is_multiple_of(SECTOR_BYTES)
+            {
+                return Err(Error::invalid("Disk images must be a whole number of MiB."));
+            }
+            request.virtual_bytes
+        }
+    };
+    let footer = if request.kind == ImageKind::Floppy {
+        0
+    } else {
+        crate::core::vhd::VHD_FOOTER_LEN as u64
+    };
+    let file_name = file_name(&stem, request.kind.extension());
+    let path = request.directory.join(&file_name);
+    Ok(Prepared {
+        file_name,
+        path,
+        virtual_bytes,
+        file_bytes: virtual_bytes + footer,
+    })
+}
+
+fn check_volume(
+    facts: &VolumeFacts,
+    file_bytes: u64,
+    overwrite: bool,
+    destination: &Path,
+) -> Result<(), Error> {
+    if facts.destination_exists && !overwrite {
+        return Err(Error::AlreadyExists(destination.to_path_buf()));
+    }
+    if !facts.exists {
+        return Err(Error::invalid("Choose a save folder that exists."));
+    }
+    if facts.destination_is_dir {
+        return Err(Error::invalid(
+            "A folder with that name is already in the save location.",
+        ));
+    }
+    if !facts.destination_exists && facts.entries >= crate::core::limits::FOLDER_LIMIT {
+        return Err(Error::invalid(
+            "This folder already has 32 items, which is the iODD per-folder limit.",
+        ));
+    }
+    if crate::core::validate::is_fat(&facts.filesystem)
+        && file_bytes >= crate::core::limits::FAT_MAX_FILE_BYTES
+    {
+        return Err(Error::invalid(
+            "This file is 4 GiB or larger, and FAT32 cannot store it.",
+        ));
+    }
+    if file_bytes > facts.free_bytes {
+        return Err(Error::invalid(
+            "The image is larger than the free space on this volume.",
+        ));
+    }
+    Ok(())
+}
+
+fn write_image<F: FnMut(Progress) + ?Sized>(
+    file: &mut File,
+    kind: ImageKind,
+    virtual_bytes: u64,
+    file_bytes: u64,
+    cancel: &AtomicBool,
+    progress: &mut F,
+) -> Result<(), Error> {
+    progress(Progress::new(0, file_bytes, "Writing zeros"));
+    crate::core::copy::write_zeros(
+        file,
+        virtual_bytes,
+        0,
+        file_bytes,
+        "Writing zeros",
+        cancel,
+        progress,
+    )?;
+    if kind != ImageKind::Floppy {
+        progress(Progress::new(
+            virtual_bytes,
+            file_bytes,
+            "Writing VHD footer",
+        ));
+        let footer = VhdFooter::fixed_now(virtual_bytes).to_bytes();
+        file.write_all(&footer)?;
+        progress(Progress::new(file_bytes, file_bytes, "Writing VHD footer"));
+    }
+    Ok(())
+}

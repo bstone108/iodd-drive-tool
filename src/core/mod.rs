@@ -1,0 +1,28 @@
+//! Image size, VHD layout, detection, and conversion.
+//!
+//! This module does not know about Slint. Host-specific allocation and
+//! fragmentation live in [`crate::platform`] and are called from the create,
+//! convert, and defrag paths.
+
+#![forbid(unsafe_code)]
+
+pub mod convert;
+pub mod copy;
+pub mod create;
+pub mod detect;
+pub mod error;
+pub mod limits;
+pub mod names;
+pub mod progress;
+pub mod size;
+pub mod validate;
+pub mod vhd;
+
+pub use convert::{execute_conversion, plan_conversion, ConvertOp, ConvertRequest, PlannedOp};
+pub use create::{create_blank_image, CreateOutcome, CreateRequest};
+pub use detect::{inspect_bytes, inspect_file, Inspection};
+pub use error::Error;
+pub use progress::Progress;
+pub use size::{format_bytes, format_bytes_short, parse_size, ParsedSize, SizeError};
+pub use validate::{validate_create, CreateForm, Validation, VolumeFacts};
+pub use vhd::{DiskType, Geometry, VhdFooter, VHD_FOOTER_LEN};

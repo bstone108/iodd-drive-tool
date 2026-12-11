@@ -1,0 +1,248 @@
+import { Button, LineEdit } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import {
+    ActionButton,
+    FieldLabel,
+    OptionCard,
+    ProgressBlock,
+    ResultBlock,
+    SuffixBadge,
+    SummaryRow,
+} from "widgets.slint";
+
+export struct ConvertOption {
+    title: string,
+    detail: string,
+}
+
+export component ConvertTab inherits VerticalLayout {
+    alignment: start;
+    spacing: 16px;
+    vertical-stretch: 0;
+
+    in-out property <bool> busy;
+    in-out property <string> source-path;
+    in-out property <bool> summary-visible;
+    in-out property <string> summary-format;
+    in-out property <string> summary-size;
+    in-out property <string> summary-payload;
+    in-out property <string> summary-role;
+    in-out property <string> summary-fragments;
+    in-out property <string> blocked-reason;
+    in-out property <[ConvertOption]> options;
+    in-out property <int> selected-option;
+    in-out property <string> output-stem;
+    in-out property <string> output-folder;
+    in-out property <string> output-extension;
+    in-out property <bool> output-visible;
+    in-out property <bool> convert-enabled;
+    in-out property <float> progress-value;
+    in-out property <string> progress-label;
+    in-out property <string> result-text;
+    in-out property <bool> show-defrag;
+    in-out property <bool> show-elevate;
+
+    callback browse-source();
+    callback source-edited(string);
+    callback choose-option(int);
+    callback output-stem-edited(string);
+    callback browse-output();
+    callback convert-clicked();
+    callback cancel-clicked();
+    callback defrag-clicked();
+    callback elevate-clicked();
+
+    FieldLabel {
+        text: "Source image";
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        width: 100%;
+        height: 36px;
+        vertical-stretch: 0;
+        LineEdit {
+            horizontal-stretch: 1;
+            height: 36px;
+                    vertical-stretch: 0;
+            text <=> root.source-path;
+            enabled: !root.busy;
+            placeholder-text: "Paste a path or browse";
+            edited(value) => {
+                root.source-edited(value);
+            }
+        }
+        Button {
+            text: "Browse";
+            width: 96px;
+            height: 36px;
+                    vertical-stretch: 0;
+            enabled: !root.busy;
+            clicked => {
+                root.browse-source();
+            }
+        }
+    }
+
+    if root.summary-visible: Rectangle {
+        vertical-stretch: 0;
+        background: Theme.card;
+        border-radius: 12px;
+        border-width: 1px;
+        border-color: Theme.line;
+        drop-shadow-blur: 16px;
+        drop-shadow-color: #00000014;
+        drop-shadow-offset-y: 3px;
+        VerticalLayout {
+            padding: 16px;
+            spacing: 8px;
+            alignment: start;
+            Text {
+                text: "Detected image";
+                font-weight: 600;
+                color: Theme.ink;
+            }
+            SummaryRow {
+                label: "Format";
+                value: root.summary-format;
+            }
+            SummaryRow {
+                label: "Virtual size";
+                value: root.summary-size;
+            }
+            SummaryRow {
+                label: "Contents";
+                value: root.summary-payload;
+            }
+            SummaryRow {
+                label: "iODD role";
+                value: root.summary-role;
+            }
+            SummaryRow {
+                label: "Fragments";
+                value: root.summary-fragments;
+            }
+        }
+    }
+
+    if root.blocked-reason != "": Rectangle {
+        vertical-stretch: 0;
+        background: Theme.warn-bg;
+        border-radius: 8px;
+        VerticalLayout {
+            padding: 12px;
+            spacing: 4px;
+            alignment: start;
+            Text {
+                text: "No conversion available";
+                font-weight: 600;
+                color: Theme.warn-ink;
+            }
+            Text {
+                text: root.blocked-reason;
+                color: Theme.warn-ink;
+                wrap: word-wrap;
+            }
+        }
+    }
+
+    if root.options.length > 0: VerticalLayout {
+        spacing: 8px;
+        alignment: start;
+        vertical-stretch: 0;
+        FieldLabel {
+            text: "Options";
+        }
+        for option[index] in root.options: OptionCard {
+            title: option.title;
+            detail: option.detail;
+            selected: root.selected-option == index;
+            clicked => {
+                root.choose-option(index);
+            }
+        }
+    }
+
+    if root.output-visible: VerticalLayout {
+        spacing: 8px;
+        alignment: start;
+        vertical-stretch: 0;
+        FieldLabel {
+            text: "Output";
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            width: 100%;
+            height: 36px;
+                    vertical-stretch: 0;
+            LineEdit {
+                horizontal-stretch: 1;
+                height: 36px;
+                                vertical-stretch: 0;
+                text <=> root.output-stem;
+                enabled: !root.busy;
+                edited(value) => {
+                    root.output-stem-edited(value);
+                }
+            }
+            SuffixBadge {
+                text: root.output-extension;
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            width: 100%;
+            height: 36px;
+                    vertical-stretch: 0;
+            LineEdit {
+                horizontal-stretch: 1;
+                height: 36px;
+                                vertical-stretch: 0;
+                text <=> root.output-folder;
+                read-only: true;
+            }
+            Button {
+                text: "Browse";
+                width: 96px;
+                height: 36px;
+                                vertical-stretch: 0;
+                enabled: !root.busy;
+                clicked => {
+                    root.browse-output();
+                }
+            }
+        }
+    }
+
+    if root.busy: ProgressBlock {
+        value: root.progress-value;
+        label: root.progress-label;
+        cancel => {
+            root.cancel-clicked();
+        }
+    }
+
+    if root.result-text != "": ResultBlock {
+        text: root.result-text;
+        show-defrag: root.show-defrag;
+        show-elevate: root.show-elevate;
+        defrag => {
+            root.defrag-clicked();
+        }
+        elevate => {
+            root.elevate-clicked();
+        }
+    }
+
+    HorizontalLayout {
+        height: 36px;
+        vertical-stretch: 0;
+        alignment: end;
+        ActionButton {
+            label: "Convert";
+            enabled: root.convert-enabled && !root.busy;
+            clicked => {
+                root.convert-clicked();
+            }
+        }
+    }
+}

@@ -1,0 +1,4 @@
+* text=auto eol=lf
+*.slint text eol=lf
+*.sh text eol=lf
+scripts/next-version text eol=lf

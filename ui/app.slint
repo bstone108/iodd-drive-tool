@@ -1,0 +1,370 @@
+import { AboutSlint, Button, ScrollView } from "std-widgets.slint";
+import { ConvertOption, ConvertTab } from "convert.slint";
+import { CreateTab } from "create.slint";
+import { Theme } from "theme.slint";
+import { TabButton } from "widgets.slint";
+
+export component AppWindow inherits Window {
+    title: "iODD Drive Tool";
+    preferred-width: 960px;
+    preferred-height: 760px;
+    min-width: 760px;
+    min-height: 640px;
+    background: Theme.canvas;
+    default-font-size: 14px;
+
+    in-out property <string> version-label: "Version 0.0.0-dev";
+    in-out property <int> tab: 0;
+    in-out property <int> image-kind: 0;
+    in-out property <string> size-text: "8 GiB";
+    in-out property <bool> size-locked: false;
+    in-out property <string> folder: "";
+    in-out property <string> volume-label: "Choose a save folder.";
+    in-out property <string> file-stem: "VirtualDrive";
+    in-out property <string> extension-suffix: ".rmd";
+    in-out property <string> byte-label: "";
+    in-out property <string> validation-message: "";
+    in-out property <bool> create-enabled: false;
+    in-out property <bool> busy: false;
+    in-out property <float> progress-value: 0;
+    in-out property <string> progress-label: "";
+    in-out property <string> result-text: "";
+    in-out property <bool> show-defrag: false;
+    in-out property <bool> show-elevate: false;
+    in-out property <bool> show-about: false;
+    in-out property <bool> show-overwrite: false;
+    in-out property <string> overwrite-message: "";
+    in-out property <string> source-path: "";
+    in-out property <bool> summary-visible: false;
+    in-out property <string> summary-format: "";
+    in-out property <string> summary-size: "";
+    in-out property <string> summary-payload: "";
+    in-out property <string> summary-role: "";
+    in-out property <string> summary-fragments: "";
+    in-out property <string> blocked-reason: "";
+    in-out property <[ConvertOption]> options;
+    in-out property <int> selected-option: -1;
+    in-out property <string> output-stem: "";
+    in-out property <string> output-folder: "";
+    in-out property <string> output-extension: "";
+    in-out property <bool> output-visible: false;
+    in-out property <bool> convert-enabled: false;
+
+    callback kind-selected(int);
+    callback size-edited(string);
+    callback browse-folder();
+    callback name-edited(string);
+    callback create-clicked();
+    callback cancel-clicked();
+    callback defrag-clicked();
+    callback elevate-clicked();
+    callback confirm-overwrite();
+    callback dismiss-overwrite();
+    callback dismiss-about();
+    callback browse-source();
+    callback source-edited(string);
+    callback choose-option(int);
+    callback output-stem-edited(string);
+    callback browse-output();
+    callback convert-clicked();
+
+    VerticalLayout {
+        padding: 0px;
+        spacing: 0px;
+
+        Rectangle {
+            background: Theme.card;
+            vertical-stretch: 0;
+            VerticalLayout {
+                padding: 22px;
+                padding-bottom: 14px;
+                spacing: 14px;
+                alignment: start;
+                HorizontalLayout {
+                    width: 100%;
+                    spacing: 12px;
+                    vertical-stretch: 0;
+                    Text {
+                        text: "iODD Drive Tool";
+                        font-size: 22px;
+                        font-weight: 600;
+                        color: Theme.ink;
+                        vertical-alignment: center;
+                    }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        min-width: 12px;
+                    }
+                    Button {
+                        text: "About";
+                        height: 32px;
+                        enabled: !root.busy;
+                        clicked => {
+                            root.show-about = true;
+                        }
+                    }
+                }
+                Text {
+                    text: "Blank images the enclosure can mount. The computer formats them after that.";
+                    color: Theme.muted;
+                    wrap: word-wrap;
+                    vertical-stretch: 0;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    height: 34px;
+                    vertical-stretch: 0;
+                    TabButton {
+                        label: "Create";
+                        active: root.tab == 0;
+                        clicked => {
+                            root.tab = 0;
+                        }
+                    }
+                    TabButton {
+                        label: "Convert";
+                        active: root.tab == 1;
+                        clicked => {
+                            root.tab = 1;
+                        }
+                    }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                    }
+                }
+            }
+        }
+
+        Rectangle {
+            height: 1px;
+            vertical-stretch: 0;
+            background: Theme.line;
+        }
+
+        ScrollView {
+            vertical-stretch: 1;
+            VerticalLayout {
+                alignment: start;
+                padding: 22px;
+                spacing: 0px;
+                width: parent.width;
+                if root.tab == 0: CreateTab {
+                    image-kind <=> root.image-kind;
+                    size-text <=> root.size-text;
+                    size-locked <=> root.size-locked;
+                    folder <=> root.folder;
+                    volume-label <=> root.volume-label;
+                    file-stem <=> root.file-stem;
+                    extension-suffix <=> root.extension-suffix;
+                    byte-label <=> root.byte-label;
+                    validation-message <=> root.validation-message;
+                    create-enabled <=> root.create-enabled;
+                    busy <=> root.busy;
+                    progress-value <=> root.progress-value;
+                    progress-label <=> root.progress-label;
+                    result-text <=> root.result-text;
+                    show-defrag <=> root.show-defrag;
+                    show-elevate <=> root.show-elevate;
+                    kind-selected(index) => {
+                        root.kind-selected(index);
+                    }
+                    size-edited(value) => {
+                        root.size-edited(value);
+                    }
+                    browse-folder => {
+                        root.browse-folder();
+                    }
+                    name-edited(value) => {
+                        root.name-edited(value);
+                    }
+                    create-clicked => {
+                        root.create-clicked();
+                    }
+                    cancel-clicked => {
+                        root.cancel-clicked();
+                    }
+                    defrag-clicked => {
+                        root.defrag-clicked();
+                    }
+                    elevate-clicked => {
+                        root.elevate-clicked();
+                    }
+                }
+                if root.tab == 1: ConvertTab {
+                    busy <=> root.busy;
+                    source-path <=> root.source-path;
+                    summary-visible <=> root.summary-visible;
+                    summary-format <=> root.summary-format;
+                    summary-size <=> root.summary-size;
+                    summary-payload <=> root.summary-payload;
+                    summary-role <=> root.summary-role;
+                    summary-fragments <=> root.summary-fragments;
+                    blocked-reason <=> root.blocked-reason;
+                    options <=> root.options;
+                    selected-option <=> root.selected-option;
+                    output-stem <=> root.output-stem;
+                    output-folder <=> root.output-folder;
+                    output-extension <=> root.output-extension;
+                    output-visible <=> root.output-visible;
+                    convert-enabled <=> root.convert-enabled;
+                    progress-value <=> root.progress-value;
+                    progress-label <=> root.progress-label;
+                    result-text <=> root.result-text;
+                    show-defrag <=> root.show-defrag;
+                    show-elevate <=> root.show-elevate;
+                    browse-source => {
+                        root.browse-source();
+                    }
+                    source-edited(value) => {
+                        root.source-edited(value);
+                    }
+                    choose-option(index) => {
+                        root.choose-option(index);
+                    }
+                    output-stem-edited(value) => {
+                        root.output-stem-edited(value);
+                    }
+                    browse-output => {
+                        root.browse-output();
+                    }
+                    convert-clicked => {
+                        root.convert-clicked();
+                    }
+                    cancel-clicked => {
+                        root.cancel-clicked();
+                    }
+                    defrag-clicked => {
+                        root.defrag-clicked();
+                    }
+                    elevate-clicked => {
+                        root.elevate-clicked();
+                    }
+                }
+                Rectangle {
+                    vertical-stretch: 1;
+                    min-height: 0px;
+                }
+            }
+        }
+
+        Rectangle {
+            height: 1px;
+            vertical-stretch: 0;
+            background: Theme.line;
+        }
+        Rectangle {
+            background: Theme.card;
+            vertical-stretch: 0;
+            HorizontalLayout {
+                padding: 10px;
+                padding-left: 22px;
+                padding-right: 22px;
+                spacing: 8px;
+                Text {
+                    text: root.version-label;
+                    color: Theme.muted;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                }
+                Rectangle {
+                    horizontal-stretch: 1;
+                }
+                Text {
+                    text: "Made with Slint";
+                    color: Theme.muted;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+
+    if root.show-about: Rectangle {
+        background: #00000066;
+        Rectangle {
+            width: 440px;
+            height: 340px;
+            background: Theme.card;
+            border-radius: 12px;
+            border-width: 1px;
+            border-color: Theme.line;
+            VerticalLayout {
+                padding: 20px;
+                spacing: 8px;
+                alignment: start;
+                Text {
+                    text: "iODD Drive Tool";
+                    font-size: 20px;
+                    font-weight: 600;
+                    color: Theme.ink;
+                }
+                Text {
+                    text: root.version-label;
+                    color: Theme.muted;
+                }
+                Text {
+                    text: "Creates blank iODD images and converts existing ones. The enclosure mounts them; the computer formats them.";
+                    wrap: word-wrap;
+                    color: Theme.ink;
+                }
+                AboutSlint {
+                    height: 120px;
+                }
+                HorizontalLayout {
+                    alignment: end;
+                    Button {
+                        text: "Close";
+                        primary: true;
+                        clicked => {
+                            root.dismiss-about();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if root.show-overwrite: Rectangle {
+        background: #00000066;
+        Rectangle {
+            width: 440px;
+            background: Theme.card;
+            border-radius: 12px;
+            border-width: 1px;
+            border-color: Theme.line;
+            VerticalLayout {
+                padding: 20px;
+                spacing: 14px;
+                alignment: start;
+                Text {
+                    text: "Overwrite this file?";
+                    font-size: 18px;
+                    font-weight: 600;
+                    color: Theme.ink;
+                }
+                Text {
+                    text: root.overwrite-message;
+                    wrap: word-wrap;
+                    color: Theme.ink;
+                }
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 8px;
+                    Button {
+                        text: "Cancel";
+                        clicked => {
+                            root.dismiss-overwrite();
+                        }
+                    }
+                    Button {
+                        text: "Overwrite";
+                        primary: true;
+                        clicked => {
+                            root.confirm-overwrite();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

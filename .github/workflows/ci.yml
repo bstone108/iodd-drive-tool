@@ -1,0 +1,98 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux x64
+            os: ubuntu-22.04
+            kind: linux
+            target: linux-x64
+          - name: Linux ARM64
+            os: ubuntu-22.04-arm
+            kind: linux
+            target: linux-arm64
+          - name: Windows x64
+            os: windows-latest
+            kind: windows
+            target: windows-x64
+          - name: Windows ARM64
+            os: windows-11-arm
+            kind: windows
+            target: windows-arm64
+          - name: macOS ARM64
+            os: macos-15
+            kind: macos
+            target: macos-arm64
+          - name: macOS x64
+            os: macos-15-intel
+            kind: macos
+            target: macos-x64
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v5
+
+      - name: Install Linux libraries
+        if: matrix.kind == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libfontconfig1-dev
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: cargo fmt
+        run: cargo fmt --check
+
+      - name: cargo clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Test harness
+        run: python3 scripts/run-test-harness.py
+
+      - name: cargo build --release
+        run: cargo build --release
+
+      - name: Stage Windows executable
+        if: matrix.kind == 'windows'
+        run: |
+          mkdir -p dist
+          cp target/release/iodd-drive-tool.exe "dist/iodd-drive-tool-ci-${{ matrix.target }}.exe"
+
+      - name: Stage Linux archive
+        if: matrix.kind == 'linux'
+        run: |
+          mkdir -p dist
+          tar -C target/release -czf "dist/iodd-drive-tool-ci-${{ matrix.target }}.tar.gz" iodd-drive-tool
+
+      - name: Stage unsigned macOS app
+        if: matrix.kind == 'macos'
+        run: ./scripts/package-macos.sh --unsigned
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: iodd-drive-tool-ci-${{ matrix.target }}
+          path: dist/
+          if-no-files-found: error

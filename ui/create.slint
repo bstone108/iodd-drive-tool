@@ -1,0 +1,207 @@
+import { Button, LineEdit } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import {
+    ActionButton,
+    FieldLabel,
+    KindCard,
+    ProgressBlock,
+    ResultBlock,
+    SuffixBadge,
+} from "widgets.slint";
+
+export component CreateTab inherits VerticalLayout {
+    alignment: start;
+    spacing: 16px;
+    vertical-stretch: 0;
+
+    in-out property <int> image-kind;
+    in-out property <string> size-text;
+    in-out property <bool> size-locked;
+    in-out property <string> folder;
+    in-out property <string> volume-label;
+    in-out property <string> file-stem;
+    in-out property <string> extension-suffix;
+    in-out property <string> byte-label;
+    in-out property <string> validation-message;
+    in-out property <bool> create-enabled;
+    in-out property <bool> busy;
+    in-out property <float> progress-value;
+    in-out property <string> progress-label;
+    in-out property <string> result-text;
+    in-out property <bool> show-defrag;
+    in-out property <bool> show-elevate;
+
+    callback kind-selected(int);
+    callback size-edited(string);
+    callback browse-folder();
+    callback name-edited(string);
+    callback create-clicked();
+    callback cancel-clicked();
+    callback defrag-clicked();
+    callback elevate-clicked();
+
+    HorizontalLayout {
+        spacing: 12px;
+        height: 120px;
+        vertical-stretch: 0;
+        KindCard {
+            title: "Flash drive";
+            extension: ".RMD";
+            detail: "Removable USB thumb drive";
+            selected: root.image-kind == 0;
+            clicked => {
+                root.kind-selected(0);
+            }
+        }
+        KindCard {
+            title: "Hard drive";
+            extension: ".VHD";
+            detail: "Fixed USB hard disk";
+            selected: root.image-kind == 1;
+            clicked => {
+                root.kind-selected(1);
+            }
+        }
+        KindCard {
+            title: "Floppy";
+            extension: ".IMA";
+            detail: "1.44 MB, 80/2/18";
+            selected: root.image-kind == 2;
+            clicked => {
+                root.kind-selected(2);
+            }
+        }
+    }
+
+    FieldLabel {
+        text: "Image size";
+    }
+    LineEdit {
+        height: 36px;
+        vertical-stretch: 0;
+        horizontal-stretch: 1;
+        text <=> root.size-text;
+        enabled: !root.size-locked && !root.busy;
+        read-only: root.size-locked;
+        placeholder-text: "8 GiB";
+        edited(value) => {
+            root.size-edited(value);
+        }
+    }
+    Text {
+        text: root.byte-label;
+        color: Theme.muted;
+        font-size: 12px;
+        vertical-stretch: 0;
+    }
+    Text {
+        text: "Set read-only on the iODD: Mode Setting → key 5";
+        color: Theme.muted;
+        font-size: 12px;
+        wrap: word-wrap;
+        vertical-stretch: 0;
+    }
+
+    FieldLabel {
+        text: "Save location";
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        height: 36px;
+        vertical-stretch: 0;
+        LineEdit {
+            horizontal-stretch: 1;
+            height: 36px;
+                    vertical-stretch: 0;
+            text <=> root.folder;
+            read-only: true;
+            placeholder-text: "Choose a folder";
+        }
+        Button {
+            text: "Browse";
+            height: 36px;
+                    enabled: !root.busy;
+            clicked => {
+                root.browse-folder();
+            }
+        }
+    }
+    Text {
+        text: root.volume-label;
+        color: Theme.muted;
+        font-size: 12px;
+        wrap: word-wrap;
+        vertical-stretch: 0;
+    }
+
+    FieldLabel {
+        text: "File name";
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        width: 100%;
+        height: 36px;
+        vertical-stretch: 0;
+        LineEdit {
+            horizontal-stretch: 1;
+            height: 36px;
+                    vertical-stretch: 0;
+            text <=> root.file-stem;
+            enabled: !root.busy;
+            edited(value) => {
+                root.name-edited(value);
+            }
+        }
+        SuffixBadge {
+            text: root.extension-suffix;
+        }
+    }
+
+    if root.validation-message != "": Rectangle {
+        vertical-stretch: 0;
+        background: Theme.warn-bg;
+        border-radius: 8px;
+        VerticalLayout {
+            padding: 10px;
+            alignment: start;
+            Text {
+                text: root.validation-message;
+                color: Theme.warn-ink;
+                wrap: word-wrap;
+            }
+        }
+    }
+
+    if root.busy: ProgressBlock {
+        value: root.progress-value;
+        label: root.progress-label;
+        cancel => {
+            root.cancel-clicked();
+        }
+    }
+
+    if root.result-text != "": ResultBlock {
+        text: root.result-text;
+        show-defrag: root.show-defrag;
+        show-elevate: root.show-elevate;
+        defrag => {
+            root.defrag-clicked();
+        }
+        elevate => {
+            root.elevate-clicked();
+        }
+    }
+
+    HorizontalLayout {
+        height: 36px;
+        vertical-stretch: 0;
+        alignment: end;
+        ActionButton {
+            label: "Create image";
+            enabled: root.create-enabled && !root.busy;
+            clicked => {
+                root.create-clicked();
+            }
+        }
+    }
+}
