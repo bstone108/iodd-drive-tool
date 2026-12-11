@@ -17,11 +17,79 @@ import os
 import re
 import subprocess
 import sys
-from datetime import datetime
+from datetime import datetime, timedelta, timezone, tzinfo
 from typing import Iterable
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-CHICAGO = ZoneInfo("America/Chicago")
+UTC = timezone.utc
+
+
+def nth_sunday(year: int, month: int, n: int) -> int:
+    """Day-of-month of the nth Sunday. Sunday is weekday 6."""
+    first = datetime(year, month, 1)
+    delta = (6 - first.weekday()) % 7
+    return 1 + delta + (n - 1) * 7
+
+
+def central_offset_hours(utc_naive: datetime) -> int:
+    """US Central offset for a naive UTC instant.
+
+    Daylight time runs from 02:00 CST on the second Sunday in March
+    (08:00 UTC) until 02:00 CDT on the first Sunday in November (07:00 UTC).
+    """
+    year = utc_naive.year
+    start = datetime(year, 3, nth_sunday(year, 3, 2), 8, 0)
+    end = datetime(year, 11, nth_sunday(year, 11, 1), 7, 0)
+    if start <= utc_naive < end:
+        return -5
+    return -6
+
+
+class CentralFallback(tzinfo):
+    """America/Chicago when the platform zone database is missing.
+
+    Windows CPython does not ship the IANA database unless tzdata is
+    installed. This uses only the standard library.
+    """
+
+    def utcoffset(self, dt: datetime | None) -> timedelta:
+        if dt is None:
+            return timedelta(hours=-6)
+        if dt.fold:
+            return timedelta(hours=-6)
+        local = dt.replace(tzinfo=None)
+        for hours in (-5, -6):
+            utc_naive = local - timedelta(hours=hours)
+            if central_offset_hours(utc_naive) == hours:
+                return timedelta(hours=hours)
+        return timedelta(hours=-6)
+
+    def dst(self, dt: datetime | None) -> timedelta:
+        offset = self.utcoffset(dt)
+        if offset == timedelta(hours=-5):
+            return timedelta(hours=1)
+        return timedelta(0)
+
+    def tzname(self, dt: datetime | None) -> str:
+        if self.utcoffset(dt) == timedelta(hours=-5):
+            return "CDT"
+        return "CST"
+
+    def fromutc(self, dt: datetime) -> datetime:
+        utc_naive = dt.replace(tzinfo=None)
+        hours = central_offset_hours(utc_naive)
+        local = (dt + timedelta(hours=hours)).replace(tzinfo=self)
+        earlier = central_offset_hours(utc_naive - timedelta(hours=1))
+        if hours == -6 and earlier == -5:
+            local = local.replace(fold=1)
+        return local
+
+
+def chicago_tz() -> tzinfo:
+    try:
+        return ZoneInfo("America/Chicago")
+    except ZoneInfoNotFoundError:
+        return CentralFallback()
 
 DATE_BUILD_RE = re.compile(
     r"^v?(?P<version>"
@@ -34,11 +102,12 @@ DATE_BUILD_RE = re.compile(
 
 
 def chicago_now(now: datetime | None = None) -> datetime:
+    zone = chicago_tz()
     if now is None:
-        return datetime.now(CHICAGO)
+        return datetime.now(zone)
     if now.tzinfo is None:
-        return now.replace(tzinfo=CHICAGO)
-    return now.astimezone(CHICAGO)
+        return now.replace(tzinfo=zone)
+    return now.astimezone(zone)
 
 
 def date_prefix(now: datetime | None = None) -> str:
@@ -130,15 +199,51 @@ def collect_existing_numbers(prefix: str) -> set[int]:
     return extract_build_numbers(prefix, names)
 
 
+def assert_central(utc: datetime, local_date: str, hours: int, name: str) -> None:
+    fallback = CentralFallback()
+    local = utc.astimezone(fallback)
+    assert local.strftime("%Y-%m-%d") == local_date, (utc, local)
+    assert local.utcoffset() == timedelta(hours=hours), (utc, local.utcoffset())
+    assert local.tzname() == name, (utc, local.tzname())
+    try:
+        zone = ZoneInfo("America/Chicago")
+    except ZoneInfoNotFoundError:
+        zone = None
+    if zone is not None:
+        zoned = utc.astimezone(zone)
+        assert zoned.strftime("%Y-%m-%d %H:%M") == local.strftime("%Y-%m-%d %H:%M"), (
+            utc,
+            zoned,
+            local,
+        )
+        assert zoned.utcoffset() == local.utcoffset()
+
+
 def self_test() -> None:
-    august = datetime(2026, 8, 24, 18, 0, tzinfo=CHICAGO)
-    january = datetime(2026, 1, 5, 9, 0, tzinfo=CHICAGO)
+    # CST in January, CDT in July.
+    assert_central(datetime(2026, 1, 15, 18, 0, tzinfo=UTC), "2026-01-15", -6, "CST")
+    assert_central(datetime(2026, 7, 15, 18, 0, tzinfo=UTC), "2026-07-15", -5, "CDT")
+    # 2026-03-08 is the second Sunday. 02:00 CST is 08:00 UTC.
+    assert nth_sunday(2026, 3, 2) == 8
+    assert_central(datetime(2026, 3, 8, 7, 59, tzinfo=UTC), "2026-03-08", -6, "CST")
+    assert_central(datetime(2026, 3, 8, 8, 0, tzinfo=UTC), "2026-03-08", -5, "CDT")
+    # 2026-11-01 is the first Sunday. 02:00 CDT is 07:00 UTC.
+    assert nth_sunday(2026, 11, 1) == 1
+    assert_central(datetime(2026, 11, 1, 6, 59, tzinfo=UTC), "2026-11-01", -5, "CDT")
+    assert_central(datetime(2026, 11, 1, 7, 0, tzinfo=UTC), "2026-11-01", -6, "CST")
+    # The date line moves with the offset, including across New Year and midsummer.
+    assert date_prefix(datetime(2026, 1, 1, 5, 30, tzinfo=UTC)) == "2025.12.31"
+    assert date_prefix(datetime(2026, 7, 1, 4, 30, tzinfo=UTC)) == "2026.06.30"
+    assert date_prefix(datetime(2026, 7, 1, 5, 0, tzinfo=UTC)) == "2026.07.01"
+
+    zone = chicago_tz()
+    august = datetime(2026, 8, 24, 18, 0, tzinfo=zone)
+    january = datetime(2026, 1, 5, 9, 0, tzinfo=zone)
     assert date_prefix(august) == "2026.08.24"
     assert date_prefix(january) == "2026.01.05"
-    utc_still_24th = datetime(2026, 8, 25, 4, 30, tzinfo=ZoneInfo("UTC"))
-    assert date_prefix(utc_still_24th) == "2026.08.24"
-    utc_25th = datetime(2026, 8, 25, 5, 0, tzinfo=ZoneInfo("UTC"))
-    assert date_prefix(utc_25th) == "2026.08.25"
+    assert date_prefix(datetime(2026, 8, 25, 4, 30, tzinfo=UTC)) == "2026.08.24"
+    assert date_prefix(datetime(2026, 8, 25, 5, 0, tzinfo=UTC)) == "2026.08.25"
+    assert isinstance(chicago_now(), datetime)
 
     prefix = "2026.12.11"
     numbers = extract_build_numbers(

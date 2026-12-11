@@ -62,17 +62,14 @@ jobs:
         with:
           components: rustfmt, clippy
 
-      - name: Check the version helper
-        run: python3 scripts/next-version --self-test
-
       - name: cargo fmt
         run: cargo fmt --check
 
       - name: cargo clippy
         run: cargo clippy --all-targets -- -D warnings
 
-      - name: cargo test
-        run: cargo test
+      - name: Test harness
+        run: python3 scripts/run-test-harness.py
 
       - name: cargo build --release
         run: cargo build --release

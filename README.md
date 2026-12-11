@@ -124,7 +124,7 @@ The shipped version string is `IODD_RELEASE_VERSION` when that environment varia
 
 Release versions are Chicago time, zero-padded `YYYY.MM.DD.BB`, for example `2026.12.11.01`. Git tags are `v2026.12.11.01`.
 
-`VERSION.txt` stays `0.0.0-dev` until a tag is actually shipped. Do not bump it for a commit. `scripts/next-version` prints the next build for today in `America/Chicago` from existing `vYYYY.MM.DD.BB` tags and GitHub releases. `python3 scripts/next-version --self-test` checks the padding and the Chicago date line. `python3 scripts/next-version --from-tag v2026.12.11.01` accepts a tag only when it is already zero-padded.
+`VERSION.txt` stays `0.0.0-dev` until a tag is actually shipped. Do not bump it for a commit. `scripts/next-version` prints the next build for today in `America/Chicago` from existing `vYYYY.MM.DD.BB` tags and GitHub releases. `python3 scripts/next-version --self-test` checks the padding, the Chicago date line, and the CST/CDT fallback. `python3 scripts/next-version --from-tag v2026.12.11.01` accepts a tag only when it is already zero-padded.
 
 ## CI first
 
@@ -155,9 +155,31 @@ Release file names:
 - `iodd-drive-tool-<version>-linux-x64.tar.gz`
 - `iodd-drive-tool-<version>-linux-arm64.tar.gz`
 
+## Command line
+
+With no arguments the program opens the window. The same binary accepts headless commands so the test harness can run without a display:
+
+```bash
+iodd-drive-tool create --kind floppy --output-dir ./out --name boot
+iodd-drive-tool create --kind hard --size "1 MiB" --output-dir ./out --name disk
+iodd-drive-tool inspect ./out/disk.vhd
+iodd-drive-tool convert ./out/disk.vhd --op to-dsk --output-dir ./out --name disk
+iodd-drive-tool fragments ./out/boot.ima
+```
+
 ## Tests
 
 Unit tests live next to the parsers in `src/core/` (size text, VHD footer and CHS vectors, checksums, the 511-byte footer, detection). `tests/images.rs` creates real files: a 1,474,560-byte `.ima`, `.vhd` and `.rmd` of N+512 bytes with a valid footer, a non-sparse check, a 9 MiB chunk-boundary image, cancellation, the 32-item folder limit, raw ↔ fixed VHD round trip, instant rename, dynamic VHD expansion, and the no-conversion cases.
+
+`tests/regression.rs` is the place for bug reproductions. Add a `#[test]` named `regression_<topic>_<short_name>`, build the smallest inputs that failed, and assert the corrected behavior. Leave the test after the fix.
+
+`scripts/run-test-harness.py` is what CI runs on every platform. It executes `scripts/next-version --self-test`, `cargo test` (unit, integration, and regression), then a debug build of the binary and smoke-checks create, inspect, convert, and fragment output in a temp directory. Run it locally with:
+
+```bash
+python3 scripts/run-test-harness.py
+```
+
+`scripts/next-version` uses `America/Chicago` when the platform zone database has it. If `ZoneInfo` raises `ZoneInfoNotFoundError` (stock Windows Python, which does not ship tzdata), it falls back to US Central time: UTC−6, or UTC−5 from 02:00 CST on the second Sunday in March until 02:00 CDT on the first Sunday in November. The self-test checks both the CST and CDT sides of those transitions and does not need a pip package.
 
 ## License
 

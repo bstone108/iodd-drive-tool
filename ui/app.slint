@@ -1,187 +1,8 @@
-import { AboutSlint, Button, LineEdit, ProgressIndicator, ScrollView } from "std-widgets.slint";
+import { AboutSlint, Button, ScrollView } from "std-widgets.slint";
+import { ConvertOption, ConvertTab } from "convert.slint";
+import { CreateTab } from "create.slint";
 import { Theme } from "theme.slint";
-
-component TabButton inherits Rectangle {
-    in property <string> label;
-    in property <bool> active;
-    callback clicked;
-    height: 34px;
-    min-width: 96px;
-    border-radius: 8px;
-    background: active ? Theme.accent : transparent;
-    Text {
-        text: root.label;
-        color: active ? Theme.accent-ink : Theme.ink;
-        font-weight: 600;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-    }
-    TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
-}
-
-component KindCard inherits Rectangle {
-    in property <string> title;
-    in property <string> extension;
-    in property <string> detail;
-    in property <bool> selected;
-    callback clicked;
-    horizontal-stretch: 1;
-    min-height: 108px;
-    border-radius: 12px;
-    border-width: selected ? 2px : 1px;
-    border-color: selected ? Theme.accent : Theme.line;
-    background: selected ? Theme.selected : Theme.card;
-    drop-shadow-blur: 14px;
-    drop-shadow-color: #00000012;
-    drop-shadow-offset-y: 3px;
-    VerticalLayout {
-        padding: 14px;
-        spacing: 4px;
-        alignment: start;
-        Text {
-            text: root.title;
-            font-weight: 600;
-            color: Theme.ink;
-        }
-        Text {
-            text: root.extension;
-            color: Theme.accent;
-            font-weight: 600;
-            font-size: 12px;
-        }
-        Text {
-            text: root.detail;
-            color: Theme.muted;
-            font-size: 12px;
-            wrap: word-wrap;
-        }
-    }
-    TouchArea {
-        mouse-cursor: pointer;
-        enabled: true;
-        clicked => { root.clicked(); }
-    }
-}
-
-component FieldLabel inherits Text {
-    color: Theme.ink;
-    font-weight: 600;
-    font-size: 13px;
-}
-
-component SummaryRow inherits HorizontalLayout {
-    in property <string> label;
-    in property <string> value;
-    spacing: 12px;
-    Text {
-        text: root.label;
-        color: Theme.muted;
-        min-width: 110px;
-        font-size: 13px;
-    }
-    Text {
-        text: root.value;
-        color: Theme.ink;
-        wrap: word-wrap;
-        horizontal-stretch: 1;
-    }
-}
-
-component OptionCard inherits Rectangle {
-    in property <string> title;
-    in property <string> detail;
-    in property <bool> selected;
-    callback clicked;
-    border-radius: 10px;
-    border-width: selected ? 2px : 1px;
-    border-color: selected ? Theme.accent : Theme.line;
-    background: selected ? Theme.selected : Theme.card;
-    VerticalLayout {
-        padding: 12px;
-        spacing: 4px;
-        Text {
-            text: root.title;
-            font-weight: 600;
-            color: Theme.ink;
-        }
-        Text {
-            text: root.detail;
-            color: Theme.muted;
-            font-size: 12px;
-            wrap: word-wrap;
-        }
-    }
-    TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
-}
-
-component ProgressBlock inherits VerticalLayout {
-    in property <float> value;
-    in property <string> label;
-    callback cancel;
-    spacing: 8px;
-    ProgressIndicator {
-        progress: root.value;
-    }
-    HorizontalLayout {
-        spacing: 8px;
-        Text {
-            text: root.label;
-            color: Theme.muted;
-            vertical-alignment: center;
-            horizontal-stretch: 1;
-        }
-        Button {
-            text: "Cancel";
-            clicked => { root.cancel(); }
-        }
-    }
-}
-
-component ResultBlock inherits Rectangle {
-    in property <string> text;
-    in property <bool> show-defrag;
-    in property <bool> show-elevate;
-    callback defrag;
-    callback elevate;
-    background: Theme.card;
-    border-radius: 10px;
-    border-width: 1px;
-    border-color: Theme.line;
-    VerticalLayout {
-        padding: 12px;
-        spacing: 8px;
-        Text {
-            text: root.text;
-            color: Theme.ink;
-            wrap: word-wrap;
-        }
-        if root.show-defrag: HorizontalLayout {
-            alignment: start;
-            Button {
-                text: "Rewrite contiguous";
-                clicked => { root.defrag(); }
-            }
-        }
-        if root.show-elevate: HorizontalLayout {
-            alignment: start;
-            Button {
-                text: "Restart as Administrator";
-                clicked => { root.elevate(); }
-            }
-        }
-    }
-}
-
-export struct ConvertOption {
-    title: string,
-    detail: string,
-}
+import { TabButton } from "widgets.slint";
 
 export component AppWindow inherits Window {
     title: "iODD Drive Tool";
@@ -191,7 +12,6 @@ export component AppWindow inherits Window {
     min-height: 640px;
     background: Theme.canvas;
     default-font-size: 14px;
-    default-font-weight: 400;
 
     in-out property <string> version-label: "Version 0.0.0-dev";
     in-out property <int> tab: 0;
@@ -254,15 +74,16 @@ export component AppWindow inherits Window {
 
         Rectangle {
             background: Theme.card;
-            border-width: 0px;
-            border-color: Theme.line;
+            vertical-stretch: 0;
             VerticalLayout {
                 padding: 22px;
                 padding-bottom: 14px;
                 spacing: 14px;
+                alignment: start;
                 HorizontalLayout {
+                    width: 100%;
                     spacing: 12px;
-                    alignment: start;
+                    vertical-stretch: 0;
                     Text {
                         text: "iODD Drive Tool";
                         font-size: 22px;
@@ -270,324 +91,170 @@ export component AppWindow inherits Window {
                         color: Theme.ink;
                         vertical-alignment: center;
                     }
-                    Rectangle { horizontal-stretch: 1; }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        min-width: 12px;
+                    }
                     Button {
                         text: "About";
+                        height: 32px;
                         enabled: !root.busy;
-                        clicked => { root.show-about = true; }
+                        clicked => {
+                            root.show-about = true;
+                        }
                     }
                 }
                 Text {
                     text: "Blank images the enclosure can mount. The computer formats them after that.";
                     color: Theme.muted;
                     wrap: word-wrap;
+                    vertical-stretch: 0;
                 }
                 HorizontalLayout {
                     spacing: 8px;
+                    height: 34px;
+                    vertical-stretch: 0;
                     TabButton {
                         label: "Create";
                         active: root.tab == 0;
-                        clicked => { root.tab = 0; }
+                        clicked => {
+                            root.tab = 0;
+                        }
                     }
                     TabButton {
                         label: "Convert";
                         active: root.tab == 1;
-                        clicked => { root.tab = 1; }
+                        clicked => {
+                            root.tab = 1;
+                        }
                     }
-                    Rectangle { horizontal-stretch: 1; }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                    }
                 }
             }
         }
 
         Rectangle {
             height: 1px;
+            vertical-stretch: 0;
             background: Theme.line;
         }
 
         ScrollView {
             vertical-stretch: 1;
             VerticalLayout {
+                alignment: start;
                 padding: 22px;
-                spacing: 16px;
+                spacing: 0px;
                 width: parent.width;
-                if root.tab == 0: VerticalLayout {
-                    spacing: 16px;
-                    HorizontalLayout {
-                        spacing: 12px;
-                        KindCard {
-                            title: "Flash drive";
-                            extension: ".RMD";
-                            detail: "Removable USB thumb drive";
-                            selected: root.image-kind == 0;
-                            clicked => { root.kind-selected(0); }
-                        }
-                        KindCard {
-                            title: "Hard drive";
-                            extension: ".VHD";
-                            detail: "Fixed USB hard disk";
-                            selected: root.image-kind == 1;
-                            clicked => { root.kind-selected(1); }
-                        }
-                        KindCard {
-                            title: "Floppy";
-                            extension: ".IMA";
-                            detail: "1.44 MB, 80/2/18";
-                            selected: root.image-kind == 2;
-                            clicked => { root.kind-selected(2); }
-                        }
+                if root.tab == 0: CreateTab {
+                    image-kind <=> root.image-kind;
+                    size-text <=> root.size-text;
+                    size-locked <=> root.size-locked;
+                    folder <=> root.folder;
+                    volume-label <=> root.volume-label;
+                    file-stem <=> root.file-stem;
+                    extension-suffix <=> root.extension-suffix;
+                    byte-label <=> root.byte-label;
+                    validation-message <=> root.validation-message;
+                    create-enabled <=> root.create-enabled;
+                    busy <=> root.busy;
+                    progress-value <=> root.progress-value;
+                    progress-label <=> root.progress-label;
+                    result-text <=> root.result-text;
+                    show-defrag <=> root.show-defrag;
+                    show-elevate <=> root.show-elevate;
+                    kind-selected(index) => {
+                        root.kind-selected(index);
                     }
-
-                    FieldLabel { text: "Image size"; }
-                    LineEdit {
-                        text <=> root.size-text;
-                        enabled: !root.size-locked && !root.busy;
-                        read-only: root.size-locked;
-                        placeholder-text: "8 GiB";
-                        edited(value) => { root.size-edited(value); }
+                    size-edited(value) => {
+                        root.size-edited(value);
                     }
-                    Text {
-                        text: root.byte-label;
-                        color: Theme.muted;
-                        font-size: 12px;
+                    browse-folder => {
+                        root.browse-folder();
                     }
-                    Text {
-                        text: "Set read-only on the iODD: Mode Setting → key 5";
-                        color: Theme.muted;
-                        font-size: 12px;
-                        wrap: word-wrap;
+                    name-edited(value) => {
+                        root.name-edited(value);
                     }
-
-                    FieldLabel { text: "Save location"; }
-                    HorizontalLayout {
-                        spacing: 8px;
-                        LineEdit {
-                            horizontal-stretch: 1;
-                            text <=> root.folder;
-                            read-only: true;
-                            placeholder-text: "Choose a folder";
-                        }
-                        Button {
-                            text: "Browse";
-                            enabled: !root.busy;
-                            clicked => { root.browse-folder(); }
-                        }
+                    create-clicked => {
+                        root.create-clicked();
                     }
-                    Text {
-                        text: root.volume-label;
-                        color: Theme.muted;
-                        font-size: 12px;
-                        wrap: word-wrap;
+                    cancel-clicked => {
+                        root.cancel-clicked();
                     }
-
-                    FieldLabel { text: "File name"; }
-                    HorizontalLayout {
-                        spacing: 8px;
-                        alignment: center;
-                        LineEdit {
-                            horizontal-stretch: 1;
-                            text <=> root.file-stem;
-                            enabled: !root.busy;
-                            edited(value) => { root.name-edited(value); }
-                        }
-                        Rectangle {
-                            background: Theme.selected;
-                            border-radius: 6px;
-                            height: 32px;
-                            min-width: 64px;
-                            Text {
-                                text: root.extension-suffix;
-                                color: Theme.accent;
-                                font-weight: 600;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
-                            }
-                        }
+                    defrag-clicked => {
+                        root.defrag-clicked();
                     }
-
-                    if root.validation-message != "": Rectangle {
-                        background: Theme.warn-bg;
-                        border-radius: 8px;
-                        VerticalLayout {
-                            padding: 10px;
-                            Text {
-                                text: root.validation-message;
-                                color: Theme.warn-ink;
-                                wrap: word-wrap;
-                            }
-                        }
-                    }
-
-                    if root.busy: ProgressBlock {
-                        value: root.progress-value;
-                        label: root.progress-label;
-                        cancel => { root.cancel-clicked(); }
-                    }
-
-                    if root.result-text != "": ResultBlock {
-                        text: root.result-text;
-                        show-defrag: root.show-defrag;
-                        show-elevate: root.show-elevate;
-                        defrag => { root.defrag-clicked(); }
-                        elevate => { root.elevate-clicked(); }
-                    }
-
-                    HorizontalLayout {
-                        alignment: end;
-                        Button {
-                            text: "Create image";
-                            primary: true;
-                            enabled: root.create-enabled && !root.busy;
-                            accessible-label: "Create image";
-                            clicked => { root.create-clicked(); }
-                        }
+                    elevate-clicked => {
+                        root.elevate-clicked();
                     }
                 }
-                if root.tab == 1: VerticalLayout {
-                    spacing: 16px;
-                    FieldLabel { text: "Source image"; }
-                    HorizontalLayout {
-                        spacing: 8px;
-                        LineEdit {
-                            horizontal-stretch: 1;
-                            text <=> root.source-path;
-                            enabled: !root.busy;
-                            placeholder-text: "Paste a path or browse";
-                            edited(value) => { root.source-edited(value); }
-                        }
-                        Button {
-                            text: "Browse";
-                            enabled: !root.busy;
-                            clicked => { root.browse-source(); }
-                        }
+                if root.tab == 1: ConvertTab {
+                    busy <=> root.busy;
+                    source-path <=> root.source-path;
+                    summary-visible <=> root.summary-visible;
+                    summary-format <=> root.summary-format;
+                    summary-size <=> root.summary-size;
+                    summary-payload <=> root.summary-payload;
+                    summary-role <=> root.summary-role;
+                    summary-fragments <=> root.summary-fragments;
+                    blocked-reason <=> root.blocked-reason;
+                    options <=> root.options;
+                    selected-option <=> root.selected-option;
+                    output-stem <=> root.output-stem;
+                    output-folder <=> root.output-folder;
+                    output-extension <=> root.output-extension;
+                    output-visible <=> root.output-visible;
+                    convert-enabled <=> root.convert-enabled;
+                    progress-value <=> root.progress-value;
+                    progress-label <=> root.progress-label;
+                    result-text <=> root.result-text;
+                    show-defrag <=> root.show-defrag;
+                    show-elevate <=> root.show-elevate;
+                    browse-source => {
+                        root.browse-source();
                     }
-
-                    if root.summary-visible: Rectangle {
-                        background: Theme.card;
-                        border-radius: 12px;
-                        border-width: 1px;
-                        border-color: Theme.line;
-                        drop-shadow-blur: 16px;
-                        drop-shadow-color: #00000014;
-                        drop-shadow-offset-y: 3px;
-                        VerticalLayout {
-                            padding: 16px;
-                            spacing: 8px;
-                            Text {
-                                text: "Detected image";
-                                font-weight: 600;
-                                color: Theme.ink;
-                            }
-                            SummaryRow { label: "Format"; value: root.summary-format; }
-                            SummaryRow { label: "Virtual size"; value: root.summary-size; }
-                            SummaryRow { label: "Contents"; value: root.summary-payload; }
-                            SummaryRow { label: "iODD role"; value: root.summary-role; }
-                            SummaryRow { label: "Fragments"; value: root.summary-fragments; }
-                        }
+                    source-edited(value) => {
+                        root.source-edited(value);
                     }
-
-                    if root.blocked-reason != "": Rectangle {
-                        background: Theme.warn-bg;
-                        border-radius: 8px;
-                        VerticalLayout {
-                            padding: 12px;
-                            spacing: 4px;
-                            Text {
-                                text: "No conversion available";
-                                font-weight: 600;
-                                color: Theme.warn-ink;
-                            }
-                            Text {
-                                text: root.blocked-reason;
-                                color: Theme.warn-ink;
-                                wrap: word-wrap;
-                            }
-                        }
+                    choose-option(index) => {
+                        root.choose-option(index);
                     }
-
-                    if root.options.length > 0: VerticalLayout {
-                        spacing: 8px;
-                        FieldLabel { text: "Options"; }
-                        for option[index] in root.options: OptionCard {
-                            title: option.title;
-                            detail: option.detail;
-                            selected: root.selected-option == index;
-                            clicked => { root.choose-option(index); }
-                        }
+                    output-stem-edited(value) => {
+                        root.output-stem-edited(value);
                     }
-
-                    if root.output-visible: VerticalLayout {
-                        spacing: 8px;
-                        FieldLabel { text: "Output"; }
-                        HorizontalLayout {
-                            spacing: 8px;
-                            LineEdit {
-                                horizontal-stretch: 1;
-                                text <=> root.output-stem;
-                                enabled: !root.busy;
-                                edited(value) => { root.output-stem-edited(value); }
-                            }
-                            Rectangle {
-                                background: Theme.selected;
-                                border-radius: 6px;
-                                height: 32px;
-                                min-width: 64px;
-                                Text {
-                                    text: root.output-extension;
-                                    color: Theme.accent;
-                                    font-weight: 600;
-                                    horizontal-alignment: center;
-                                    vertical-alignment: center;
-                                }
-                            }
-                        }
-                        HorizontalLayout {
-                            spacing: 8px;
-                            LineEdit {
-                                horizontal-stretch: 1;
-                                text <=> root.output-folder;
-                                read-only: true;
-                            }
-                            Button {
-                                text: "Browse";
-                                enabled: !root.busy;
-                                clicked => { root.browse-output(); }
-                            }
-                        }
+                    browse-output => {
+                        root.browse-output();
                     }
-
-                    if root.busy && root.tab == 1: ProgressBlock {
-                        value: root.progress-value;
-                        label: root.progress-label;
-                        cancel => { root.cancel-clicked(); }
+                    convert-clicked => {
+                        root.convert-clicked();
                     }
-
-                    if root.result-text != "" && root.tab == 1: ResultBlock {
-                        text: root.result-text;
-                        show-defrag: root.show-defrag;
-                        show-elevate: root.show-elevate;
-                        defrag => { root.defrag-clicked(); }
-                        elevate => { root.elevate-clicked(); }
+                    cancel-clicked => {
+                        root.cancel-clicked();
                     }
-
-                    HorizontalLayout {
-                        alignment: end;
-                        Button {
-                            text: "Convert";
-                            primary: true;
-                            enabled: root.convert-enabled && !root.busy;
-                            clicked => { root.convert-clicked(); }
-                        }
+                    defrag-clicked => {
+                        root.defrag-clicked();
                     }
+                    elevate-clicked => {
+                        root.elevate-clicked();
+                    }
+                }
+                Rectangle {
+                    vertical-stretch: 1;
+                    min-height: 0px;
                 }
             }
         }
 
         Rectangle {
             height: 1px;
+            vertical-stretch: 0;
             background: Theme.line;
         }
         Rectangle {
             background: Theme.card;
+            vertical-stretch: 0;
             HorizontalLayout {
                 padding: 10px;
                 padding-left: 22px;
@@ -599,7 +266,9 @@ export component AppWindow inherits Window {
                     font-size: 12px;
                     vertical-alignment: center;
                 }
-                Rectangle { horizontal-stretch: 1; }
+                Rectangle {
+                    horizontal-stretch: 1;
+                }
                 Text {
                     text: "Made with Slint";
                     color: Theme.muted;
@@ -622,6 +291,7 @@ export component AppWindow inherits Window {
             VerticalLayout {
                 padding: 20px;
                 spacing: 8px;
+                alignment: start;
                 Text {
                     text: "iODD Drive Tool";
                     font-size: 20px;
@@ -645,7 +315,9 @@ export component AppWindow inherits Window {
                     Button {
                         text: "Close";
                         primary: true;
-                        clicked => { root.dismiss-about(); }
+                        clicked => {
+                            root.dismiss-about();
+                        }
                     }
                 }
             }
@@ -663,6 +335,7 @@ export component AppWindow inherits Window {
             VerticalLayout {
                 padding: 20px;
                 spacing: 14px;
+                alignment: start;
                 Text {
                     text: "Overwrite this file?";
                     font-size: 18px;
@@ -679,16 +352,19 @@ export component AppWindow inherits Window {
                     spacing: 8px;
                     Button {
                         text: "Cancel";
-                        clicked => { root.dismiss-overwrite(); }
+                        clicked => {
+                            root.dismiss-overwrite();
+                        }
                     }
                     Button {
                         text: "Overwrite";
                         primary: true;
-                        clicked => { root.confirm-overwrite(); }
+                        clicked => {
+                            root.confirm-overwrite();
+                        }
                     }
                 }
             }
         }
     }
 }
-
