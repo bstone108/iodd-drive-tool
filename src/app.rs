@@ -7,6 +7,7 @@ use crate::core::convert::{
     converted_output_bytes, execute_conversion, plan_conversion, ConvertOp, ConvertRequest,
     PlannedOp,
 };
+use crate::core::convert_form::ConvertFormState;
 use crate::core::create::{
     create_blank_image, create_blank_image_fast, fast_create_choice, is_ntfs, CreateRequest,
 };
@@ -21,8 +22,8 @@ use crate::core::updater::{
 use crate::core::validate::{validate_create, CreateForm, ImageKind};
 use crate::platform::{
     clear_contiguous_space, clear_for_conversion, consolidate_new_image, elevation, extent_report,
-    make_contiguous, open_url, relaunch_elevated, relaunch_elevated_with_args, stage_release,
-    volume_facts, ClearStatus, Elevation, StageOutcome, StagedUpdate,
+    make_contiguous, open_url, pick_folder, relaunch_elevated, relaunch_elevated_with_args,
+    stage_release, volume_facts, ClearStatus, Elevation, FolderPick, StageOutcome, StagedUpdate,
 };
 use slint::{ComponentHandle, ModelRc, VecModel, Weak};
 use std::cell::{Cell, RefCell};
@@ -45,7 +46,7 @@ struct Session {
     pending: RefCell<Pending>,
     skip_clear: Cell<bool>,
     fast_ntfs: Cell<bool>,
-    last_source: RefCell<String>,
+    convert_form: RefCell<ConvertFormState>,
     update: Arc<Mutex<UpdateSlot>>,
 }
 
@@ -73,7 +74,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         pending: RefCell::new(Pending::None),
         skip_clear: Cell::new(false),
         fast_ntfs: Cell::new(false),
-        last_source: RefCell::new(String::new()),
+        convert_form: RefCell::new(ConvertFormState::new()),
         update: Arc::new(Mutex::new(UpdateSlot {
             inflight: false,
             staged: None,
@@ -165,13 +166,16 @@ fn wire(ui: &AppWindow, session: &Rc<Session>) {
         let weak = weak.clone();
         ui.on_browse_folder(move || {
             let Some(ui) = weak.upgrade() else { return };
-            if let Some(path) = rfd::FileDialog::new()
-                .set_title("Save folder")
-                .pick_folder()
-            {
-                dismiss_clear_warning(&ui);
-                ui.set_folder(path.to_string_lossy().to_string().into());
-                refresh_create(&ui);
+            match pick_folder("Save folder", None) {
+                FolderPick::Selected(path) => {
+                    dismiss_clear_warning(&ui);
+                    ui.set_folder(path.to_string_lossy().to_string().into());
+                    refresh_create(&ui);
+                }
+                FolderPick::Cancelled => {}
+                FolderPick::Unavailable(message) => {
+                    ui.set_validation_message(message.into());
+                }
             }
         });
     }
@@ -361,8 +365,8 @@ fn wire(ui: &AppWindow, session: &Rc<Session>) {
                 .add_filter(
                     "Disk images",
                     &[
-                        "vhd", "rmd", "vhdx", "vmdk", "img", "ima", "dsk", "bin", "vfd", "bif",
-                        "flp",
+                        "vhd", "rmd", "vhdx", "vmdk", "vdi", "qcow2", "qcow", "iso", "img", "ima",
+                        "dsk", "bin", "vfd", "bif", "flp",
                     ],
                 )
                 .add_filter("All files", &["*"]);
@@ -403,14 +407,36 @@ fn wire(ui: &AppWindow, session: &Rc<Session>) {
     {
         let weak = weak.clone();
         let session = session.clone();
+        ui.on_output_folder_edited(move |value| {
+            if let Some(ui) = weak.upgrade() {
+                session.convert_form.borrow_mut().set_folder_overridden();
+                ui.set_output_folder(value);
+                apply_selection(&ui, &session);
+            }
+        });
+    }
+    {
+        let weak = weak.clone();
+        let session = session.clone();
         ui.on_browse_output(move || {
             let Some(ui) = weak.upgrade() else { return };
-            if let Some(path) = rfd::FileDialog::new()
-                .set_title("Output folder")
-                .pick_folder()
-            {
-                ui.set_output_folder(path.to_string_lossy().to_string().into());
-                apply_selection(&ui, &session);
+            let current = PathBuf::from(ui.get_output_folder().to_string());
+            let start = if current.is_dir() {
+                Some(current.clone())
+            } else {
+                current.parent().map(Path::to_path_buf)
+            };
+            match pick_folder("Output folder", start.as_deref()) {
+                FolderPick::Selected(path) => {
+                    let text = path.to_string_lossy().to_string();
+                    session.convert_form.borrow_mut().set_folder_overridden();
+                    ui.set_output_folder(text.into());
+                    apply_selection(&ui, &session);
+                }
+                FolderPick::Cancelled => {}
+                FolderPick::Unavailable(message) => {
+                    ui.set_result_text(message.into());
+                }
             }
         });
     }
@@ -626,21 +652,19 @@ fn refresh_convert(ui: &AppWindow, session: &Rc<Session>) {
     ui.set_result_text("".into());
     ui.set_show_defrag(false);
     ui.set_show_elevate(false);
+    if let Some(update) = session
+        .convert_form
+        .borrow_mut()
+        .source_changed(&source_text)
+    {
+        if let Some(folder) = update.folder {
+            ui.set_output_folder(folder.into());
+        }
+        ui.set_output_stem(update.stem.into());
+    }
     if source_text.is_empty() {
-        *session.last_source.borrow_mut() = String::new();
         clear_convert(ui, session);
         return;
-    }
-    if session.last_source.borrow().as_str() != source_text {
-        *session.last_source.borrow_mut() = source_text;
-        if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() {
-                ui.set_output_folder(parent.to_string_lossy().to_string().into());
-            }
-        }
-        if let Some(stem) = path.file_stem() {
-            ui.set_output_stem(stem.to_string_lossy().to_string().into());
-        }
     }
     let inspection = match inspect_file(&path) {
         Ok(inspection) => inspection,
@@ -689,19 +713,6 @@ fn refresh_convert(ui: &AppWindow, session: &Rc<Session>) {
         return;
     }
     ui.set_selected_option(0);
-    if ui.get_output_stem().is_empty() {
-        ui.set_output_stem(
-            path.file_stem()
-                .map(|stem| stem.to_string_lossy().into_owned())
-                .unwrap_or_default()
-                .into(),
-        );
-    }
-    if ui.get_output_folder().is_empty() {
-        if let Some(parent) = path.parent() {
-            ui.set_output_folder(parent.to_string_lossy().to_string().into());
-        }
-    }
     apply_selection(ui, session);
 }
 

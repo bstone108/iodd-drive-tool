@@ -49,6 +49,7 @@ export component ConvertTab inherits VerticalLayout {
     callback source-edited(string);
     callback choose-option(int);
     callback output-stem-edited(string);
+    callback output-folder-edited(string);
     callback browse-output();
     callback clear-space-toggled();
     callback convert-anyway-clicked();
@@ -102,8 +103,11 @@ export component ConvertTab inherits VerticalLayout {
             vertical-stretch: 0;
             font-size: 13px;
             text <=> root.output-folder;
-            read-only: true;
+            enabled: !root.busy;
             placeholder-text: "Same folder as the source";
+            edited(value) => {
+                root.output-folder-edited(value);
+            }
         }
         Button {
             text: "Browse";

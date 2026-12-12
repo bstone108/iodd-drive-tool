@@ -1,11 +1,16 @@
 //! Identify an image from its bytes, not from its extension.
 
 use crate::core::error::Error;
+use crate::core::iso::{self, OpticalKind};
 use crate::core::limits::SECTOR_BYTES;
 use crate::core::names::extension_of;
+use crate::core::qcow2;
+use crate::core::vdi;
 use crate::core::vhd::{find_footer, DiskType, DynamicHeader, VhdFooter, DYNAMIC_HEADER_LEN};
+use crate::core::vhdx;
+use crate::core::vmdk::{self, VmdkClass};
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::path::Path;
 
 /// Standard raw floppy sizes, including the two common DMF layouts.
@@ -45,9 +50,32 @@ pub enum DetectedFormat {
         checksum_ok: bool,
     },
     DifferencingVhd,
-    Vhdx,
-    SparseVmdk,
-    VmdkDescriptor,
+    Qcow2 {
+        version: u32,
+        readable: bool,
+    },
+    Vhdx {
+        fixed: bool,
+        readable: bool,
+    },
+    SparseVmdk {
+        compressed: bool,
+        readable: bool,
+    },
+    VmdkDescriptor {
+        readable: bool,
+    },
+    Vdi {
+        fixed: bool,
+        readable: bool,
+    },
+    Iso9660 {
+        hybrid: bool,
+        label: String,
+    },
+    Udf {
+        label: String,
+    },
     RawFloppy(FloppyKind),
     RawDisk,
     Unaligned,
@@ -68,9 +96,18 @@ impl DetectedFormat {
             Self::DynamicVhd { checksum_ok: false } => "Dynamic VHD (checksum failed)".to_string(),
             Self::DynamicVhd { .. } => "Dynamic VHD".to_string(),
             Self::DifferencingVhd => "Differencing VHD".to_string(),
-            Self::Vhdx => "VHDX".to_string(),
-            Self::SparseVmdk => "Sparse VMDK".to_string(),
-            Self::VmdkDescriptor => "VMDK descriptor".to_string(),
+            Self::Qcow2 { version, .. } => format!("QCOW2 v{version}"),
+            Self::Vhdx { fixed: true, .. } => "Fixed VHDX".to_string(),
+            Self::Vhdx { .. } => "Dynamic VHDX".to_string(),
+            Self::SparseVmdk {
+                compressed: true, ..
+            } => "Stream-optimized VMDK".to_string(),
+            Self::SparseVmdk { .. } => "Sparse VMDK".to_string(),
+            Self::VmdkDescriptor { .. } => "VMDK descriptor".to_string(),
+            Self::Vdi { fixed: true, .. } => "Fixed VDI".to_string(),
+            Self::Vdi { .. } => "Dynamic VDI".to_string(),
+            Self::Iso9660 { hybrid, label } => optical_label(*hybrid, "ISO 9660", label),
+            Self::Udf { label } => optical_label(false, "UDF", label),
             Self::RawFloppy(kind) => format!("Raw floppy ({})", kind.label()),
             Self::RawDisk => "Raw disk image".to_string(),
             Self::Unaligned => "Unaligned image".to_string(),
@@ -100,6 +137,9 @@ pub enum PayloadHint {
     Fat12,
     Fat16,
     Fat32,
+    Iso9660,
+    Udf,
+    IsoAndUdf,
     Unknown,
 }
 
@@ -116,6 +156,9 @@ impl PayloadHint {
             Self::Fat12 => "FAT12",
             Self::Fat16 => "FAT16",
             Self::Fat32 => "FAT32",
+            Self::Iso9660 => "ISO 9660",
+            Self::Udf => "UDF",
+            Self::IsoAndUdf => "ISO 9660 and UDF",
             Self::Unknown => "Unknown",
         }
     }
@@ -153,14 +196,26 @@ pub struct Inspection {
     pub role: IoddRole,
     pub footer: Option<VhdFooter>,
     pub notes: Vec<String>,
+    /// Set when the file is a known container that cannot be decoded.
+    pub decode_error: Option<String>,
 }
 
 pub fn inspect_file(path: &Path) -> Result<Inspection, Error> {
     let mut file = File::open(path)?;
     let file_size = file.metadata()?.len();
+    let extension = extension_of(path);
     let head = read_prefix(&mut file, file_size, 8192)?;
     let tail = read_suffix(&mut file, file_size, 1024)?;
-    let mut inspection = inspect_parts(&head, &tail, file_size, extension_of(path));
+    if let Some(mut inspection) =
+        container_inspection(&mut file, file_size, &extension, &head, &tail, Some(path))?
+    {
+        inspection.file_name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        return Ok(inspection);
+    }
+    let mut inspection = inspect_parts(&head, &tail, file_size, extension);
     inspection.file_name = path
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
@@ -174,13 +229,28 @@ pub fn inspect_file(path: &Path) -> Result<Inspection, Error> {
 pub fn inspect_bytes(bytes: &[u8], extension: &str) -> Inspection {
     let head_len = bytes.len().min(8192);
     let tail_len = bytes.len().min(1024);
-    let mut inspection = inspect_parts(
-        &bytes[..head_len],
-        &bytes[bytes.len() - tail_len..],
+    let extension = extension.to_ascii_lowercase();
+    let head = &bytes[..head_len];
+    let tail = &bytes[bytes.len() - tail_len..];
+    let mut cursor = Cursor::new(bytes);
+    if let Ok(Some(inspection)) = container_inspection(
+        &mut cursor,
         bytes.len() as u64,
-        extension.to_ascii_lowercase(),
-    );
-    if matches!(
+        &extension,
+        head,
+        tail,
+        None,
+    ) {
+        return inspection;
+    }
+    let mut inspection = inspect_parts(head, tail, bytes.len() as u64, extension);
+    if matches!(inspection.format, DetectedFormat::DynamicVhd { .. }) {
+        if let Some(footer) = inspection.footer.clone() {
+            if let Some(hint) = dynamic_hint_from_bytes(bytes, &footer) {
+                inspection.payload = hint;
+            }
+        }
+    } else if matches!(
         inspection.format,
         DetectedFormat::RawDisk | DetectedFormat::RawFloppy(_) | DetectedFormat::FixedVhd { .. }
     ) {
@@ -189,6 +259,218 @@ pub fn inspect_bytes(bytes: &[u8], extension: &str) -> Inspection {
         inspection.payload = hint;
     }
     inspection
+}
+
+fn optical_label(hybrid: bool, kind: &str, label: &str) -> String {
+    let prefix = if hybrid {
+        format!("Hybrid {kind}")
+    } else {
+        kind.to_string()
+    };
+    if label.is_empty() {
+        prefix
+    } else {
+        format!("{prefix} \"{label}\"")
+    }
+}
+
+fn fallback_decode_error(format: &DetectedFormat) -> Option<String> {
+    match format {
+        DetectedFormat::Vhdx {
+            readable: false, ..
+        } => Some("This VHDX header is truncated and cannot be converted.".to_string()),
+        DetectedFormat::SparseVmdk {
+            readable: false, ..
+        } => Some("This Sparse VMDK header is truncated and cannot be converted.".to_string()),
+        DetectedFormat::VmdkDescriptor { readable: false } => {
+            Some("This VMDK descriptor does not list a supported disk extent.".to_string())
+        }
+        _ => None,
+    }
+}
+
+fn container_inspection<R: Read + Seek>(
+    reader: &mut R,
+    file_size: u64,
+    extension: &str,
+    head: &[u8],
+    tail: &[u8],
+    path: Option<&Path>,
+) -> Result<Option<Inspection>, Error> {
+    let footer_source = if file_size <= head.len() as u64 {
+        head
+    } else {
+        tail
+    };
+    if find_footer(footer_source).is_some() {
+        return Ok(None);
+    }
+    if let Some(probe) = qcow2::identify(reader, file_size)? {
+        let payload = if probe.prefix.is_empty() {
+            PayloadHint::Unknown
+        } else {
+            payload_hint(&probe.prefix, probe.virtual_size)
+        };
+        return Ok(Some(container_record(
+            extension,
+            file_size,
+            DetectedFormat::Qcow2 {
+                version: probe.version,
+                readable: probe.readable,
+            },
+            probe.virtual_size,
+            payload,
+            probe.notes,
+            probe.error,
+        )));
+    }
+    if let Some(probe) = vhdx::identify(reader, file_size)? {
+        let payload = if probe.prefix.is_empty() {
+            PayloadHint::Unknown
+        } else {
+            payload_hint(&probe.prefix, probe.virtual_size)
+        };
+        return Ok(Some(container_record(
+            extension,
+            file_size,
+            DetectedFormat::Vhdx {
+                fixed: probe.fixed,
+                readable: probe.readable,
+            },
+            probe.virtual_size,
+            payload,
+            Vec::new(),
+            probe.error,
+        )));
+    }
+    if let Some(probe) = vmdk::identify(reader, file_size, path)? {
+        let (format, notes) = match probe.class {
+            VmdkClass::Sparse { compressed } => (
+                DetectedFormat::SparseVmdk {
+                    compressed,
+                    readable: probe.readable,
+                },
+                Vec::new(),
+            ),
+            VmdkClass::Descriptor => (
+                DetectedFormat::VmdkDescriptor {
+                    readable: probe.readable,
+                },
+                Vec::new(),
+            ),
+            VmdkClass::Cowd => (
+                DetectedFormat::SparseVmdk {
+                    compressed: false,
+                    readable: false,
+                },
+                Vec::new(),
+            ),
+        };
+        let payload = if probe.prefix.is_empty() {
+            PayloadHint::Unknown
+        } else {
+            payload_hint(&probe.prefix, probe.virtual_size)
+        };
+        return Ok(Some(container_record(
+            extension,
+            file_size,
+            format,
+            probe.virtual_size,
+            payload,
+            notes,
+            probe.error,
+        )));
+    }
+    if let Some(probe) = vdi::identify(reader, file_size)? {
+        let payload = if probe.prefix.is_empty() {
+            PayloadHint::Unknown
+        } else {
+            payload_hint(&probe.prefix, probe.virtual_size)
+        };
+        return Ok(Some(container_record(
+            extension,
+            file_size,
+            DetectedFormat::Vdi {
+                fixed: probe.fixed,
+                readable: probe.readable,
+            },
+            probe.virtual_size,
+            payload,
+            Vec::new(),
+            probe.error,
+        )));
+    }
+    if let Some(probe) = iso::identify(reader, file_size)? {
+        let payload = optical_payload(probe.kind, probe.hybrid, &probe.prefix);
+        let format = match probe.kind {
+            OpticalKind::Udf => DetectedFormat::Udf { label: probe.label },
+            OpticalKind::Iso9660 | OpticalKind::Both => DetectedFormat::Iso9660 {
+                hybrid: probe.hybrid,
+                label: probe.label,
+            },
+        };
+        let mut notes = vec![
+            "iODD mounts an .iso file directly as an optical disc. Converting copies those disc sectors into a disk image and does not extract files.".to_string(),
+        ];
+        if matches!(probe.kind, OpticalKind::Both) {
+            notes.push("This image contains both ISO 9660 and UDF volume descriptors.".to_string());
+        }
+        return Ok(Some(container_record(
+            extension,
+            file_size,
+            format,
+            probe.file_size,
+            payload,
+            notes,
+            probe.error,
+        )));
+    }
+    Ok(None)
+}
+
+fn optical_payload(kind: OpticalKind, hybrid: bool, prefix: &[u8]) -> PayloadHint {
+    if hybrid {
+        let hint = payload_hint(prefix, prefix.len() as u64);
+        if !matches!(
+            hint,
+            PayloadHint::Blank | PayloadHint::BlankSampled | PayloadHint::Unknown
+        ) {
+            return hint;
+        }
+    }
+    match kind {
+        OpticalKind::Iso9660 => PayloadHint::Iso9660,
+        OpticalKind::Udf => PayloadHint::Udf,
+        OpticalKind::Both => PayloadHint::IsoAndUdf,
+    }
+}
+
+fn payload_hint(bytes: &[u8], virtual_size: u64) -> PayloadHint {
+    classify_payload_bytes(bytes, virtual_size).0
+}
+
+fn container_record(
+    extension: &str,
+    file_size: u64,
+    format: DetectedFormat,
+    virtual_size: u64,
+    payload: PayloadHint,
+    notes: Vec<String>,
+    decode_error: Option<String>,
+) -> Inspection {
+    let role = role_for(&format, extension);
+    Inspection {
+        file_name: String::new(),
+        extension: extension.to_string(),
+        file_size,
+        virtual_size,
+        format,
+        payload,
+        role,
+        footer: None,
+        notes,
+        decode_error,
+    }
 }
 
 fn inspect_parts(head: &[u8], tail: &[u8], file_size: u64, extension: String) -> Inspection {
@@ -204,11 +486,29 @@ fn inspect_parts(head: &[u8], tail: &[u8], file_size: u64, extension: String) ->
     let (format, virtual_size, footer) = if let Some((footer, footer_len)) = found {
         classify_vhd(footer, footer_len, file_size, &mut notes)
     } else if head.starts_with(b"vhdxfile") {
-        (DetectedFormat::Vhdx, file_size, None)
-    } else if head.starts_with(b"KDMV") {
-        (DetectedFormat::SparseVmdk, file_size, None)
+        (
+            DetectedFormat::Vhdx {
+                fixed: false,
+                readable: false,
+            },
+            file_size,
+            None,
+        )
+    } else if head.starts_with(b"KDMV") || head.starts_with(b"COWD") {
+        (
+            DetectedFormat::SparseVmdk {
+                compressed: false,
+                readable: false,
+            },
+            file_size,
+            None,
+        )
     } else if head.starts_with(b"# Disk DescriptorFile") {
-        (DetectedFormat::VmdkDescriptor, file_size, None)
+        (
+            DetectedFormat::VmdkDescriptor { readable: false },
+            file_size,
+            None,
+        )
     } else if let Some(kind) = floppy_kind(file_size, head) {
         (DetectedFormat::RawFloppy(kind), file_size, None)
     } else if file_size > 0 && file_size.is_multiple_of(SECTOR_BYTES) {
@@ -220,6 +520,7 @@ fn inspect_parts(head: &[u8], tail: &[u8], file_size: u64, extension: String) ->
     };
 
     let role = role_for(&format, &extension);
+    let decode_error = fallback_decode_error(&format);
     Inspection {
         file_name: String::new(),
         extension,
@@ -230,6 +531,7 @@ fn inspect_parts(head: &[u8], tail: &[u8], file_size: u64, extension: String) ->
         role,
         footer,
         notes,
+        decode_error,
     }
 }
 
@@ -477,6 +779,36 @@ fn fat_from_clusters(sector: &[u8]) -> PayloadHint {
     }
 }
 
+fn dynamic_hint_from_bytes(bytes: &[u8], footer: &VhdFooter) -> Option<PayloadHint> {
+    if footer.data_offset == u64::MAX {
+        return None;
+    }
+    let header_at = usize::try_from(footer.data_offset).ok()?;
+    let header_end = header_at.checked_add(DYNAMIC_HEADER_LEN)?;
+    if header_end > bytes.len() {
+        return None;
+    }
+    let header = DynamicHeader::parse(bytes[header_at..header_end].try_into().ok()?).ok()?;
+    if header.max_table_entries == 0 {
+        return Some(PayloadHint::Blank);
+    }
+    let table_at = usize::try_from(header.table_offset).ok()?;
+    if table_at.checked_add(4)? > bytes.len() {
+        return Some(PayloadHint::Blank);
+    }
+    let bat = u32::from_be_bytes(bytes[table_at..table_at + 4].try_into().ok()?);
+    if bat == 0xFFFF_FFFF {
+        return Some(PayloadHint::Blank);
+    }
+    let bitmap = crate::core::vhd::bitmap_bytes_for_block(header.block_size);
+    let data_at = usize::try_from(u64::from(bat) * SECTOR_BYTES).ok()? + bitmap;
+    let data_end = data_at.checked_add(512)?;
+    if data_end > bytes.len() {
+        return None;
+    }
+    Some(classify_payload_bytes(&bytes[data_at..data_end], SECTOR_BYTES).0)
+}
+
 fn dynamic_sector0(file: &mut File, footer: &VhdFooter) -> Result<Option<PayloadHint>, Error> {
     if footer.data_offset == u64::MAX {
         return Ok(None);
@@ -574,15 +906,21 @@ mod tests {
 
         assert!(matches!(
             inspect_bytes(b"vhdxfile\0\0\0\0", "vhdx").format,
-            DetectedFormat::Vhdx
+            DetectedFormat::Vhdx {
+                readable: false,
+                ..
+            }
         ));
         assert!(matches!(
             inspect_bytes(b"KDMV rest of header", "vmdk").format,
-            DetectedFormat::SparseVmdk
+            DetectedFormat::SparseVmdk {
+                readable: false,
+                ..
+            }
         ));
         assert!(matches!(
             inspect_bytes(b"# Disk DescriptorFile\nversion=1\n", "vmdk").format,
-            DetectedFormat::VmdkDescriptor
+            DetectedFormat::VmdkDescriptor { readable: false }
         ));
         assert!(matches!(
             inspect_bytes(&vec![1u8; 1000], "img").format,

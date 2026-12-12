@@ -83,6 +83,7 @@ export component AppWindow inherits Window {
     callback source-edited(string);
     callback choose-option(int);
     callback output-stem-edited(string);
+    callback output-folder-edited(string);
     callback browse-output();
     callback convert-clear-space-toggled();
     callback convert-anyway-clicked();
@@ -275,6 +276,9 @@ export component AppWindow inherits Window {
                     }
                     output-stem-edited(value) => {
                         root.output-stem-edited(value);
+                    }
+                    output-folder-edited(value) => {
+                        root.output-folder-edited(value);
                     }
                     browse-output => {
                         root.browse-output();
