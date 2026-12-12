@@ -56,6 +56,9 @@ pub fn create_blank_image<F: FnMut(Progress) + ?Sized>(
         progress,
         |file, progress| write_image(file, kind, virtual_bytes, file_bytes, cancel, progress),
     )?;
+    // If the allocator still split this new image, slide it into one free run.
+    // This never relocates any other file.
+    crate::platform::try_move_new_file_contiguous(&written);
 
     let (fragments, fragment_error) = match extent_report(&written) {
         Ok(report) => (Some(report), None),

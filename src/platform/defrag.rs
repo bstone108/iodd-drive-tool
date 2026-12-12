@@ -1,17 +1,22 @@
 //! Make one file contiguous without discarding its bytes.
 //!
-//! Windows tries `FSCTL_MOVE_FILE` into a free run from the volume bitmap,
-//! then a verified copy. Linux and macOS use the copy: preallocate, copy,
-//! fsync, compare, and only then replace the original. `defrag.exe /X` is a
-//! last resort when an elevated Windows process still cannot find one run.
+//! Windows plans relocations that leave every moved image in one extent, then
+//! applies them with `FSCTL_MOVE_FILE`. It never runs `defrag.exe /X`, because
+//! that can split another image to buy a free run. Linux and macOS use a
+//! verified copy: preallocate, copy, fsync, compare, and only then replace the
+//! original. That copy does not move any other file.
 
 use crate::core::copy::{copy_bytes, files_identical};
 use crate::core::error::Error;
 use crate::core::progress::Progress;
 use crate::platform::alloc::{preallocate, replace_file, sync_parent};
+#[cfg(windows)]
+use crate::platform::clear::defrag_preserving_images;
 use crate::platform::fragments::{extent_report, ExtentReport};
 #[cfg(windows)]
 use crate::platform::fragments::{FreeRunCursor, RetrievedExtent};
+#[cfg(windows)]
+use crate::platform::volume::drive_letter;
 use crate::platform::volume::{elevation, volume_facts, Elevation};
 use std::fs::{self, File};
 #[cfg(windows)]
@@ -40,22 +45,16 @@ pub fn make_contiguous<F: FnMut(Progress) + ?Sized>(
     }
     #[cfg(windows)]
     if elevation() == Elevation::Elevated {
-        if let Some(outcome) = try_move_file(path)? {
-            return Ok(outcome);
+        if let Some((fragments, method)) = defrag_preserving_images(path, cancel, progress)? {
+            return Ok(DefragOutcome { fragments, method });
         }
     }
     match rewrite_contiguous(path, cancel, progress) {
         Ok(outcome) if outcome.fragments.contiguous => Ok(outcome),
         Ok(outcome) => {
-            #[cfg(windows)]
-            if elevation() == Elevation::Elevated && consolidate_free_space(path).is_ok() {
-                if let Some(moved) = try_move_file(path)? {
-                    return Ok(moved);
-                }
-            }
             if elevation() == Elevation::NotElevated {
                 return Err(Error::NeedsElevation(format!(
-                    "No single contiguous free run was available, and the copy still has {} extents. Free-space consolidation (defrag /X) needs an elevated iODD Drive Tool. Restart as Administrator, or free more space on the volume. The original bytes were only replaced when the copy verified.",
+                    "No single contiguous free run was available, and the copy still has {} extents. Relocating other files without splitting an image needs an elevated iODD Drive Tool. Restart as Administrator, or free more space on the volume. The original bytes were only replaced when the copy verified.",
                     outcome.fragments.extents
                 )));
             }
@@ -394,27 +393,24 @@ unsafe fn move_with_handles(
     Ok(())
 }
 
-#[cfg(windows)]
-fn drive_letter(path: &Path) -> Option<char> {
-    let text = path.to_string_lossy();
-    let mut chars = text.chars();
-    let letter = chars.next()?;
-    if chars.next() == Some(':') && letter.is_ascii_alphabetic() {
-        Some(letter.to_ascii_uppercase())
-    } else {
-        None
+/// After a new image is written, move that file alone into an existing free
+/// run when Windows split it. Other files are not moved.
+pub fn try_move_new_file_contiguous(path: &Path) {
+    #[cfg(windows)]
+    {
+        if elevation() != Elevation::Elevated {
+            return;
+        }
+        let Ok(report) = extent_report(path) else {
+            return;
+        };
+        if report.contiguous && !report.sparse {
+            return;
+        }
+        let _ = try_move_file(path);
     }
-}
-
-#[cfg(windows)]
-fn consolidate_free_space(path: &Path) -> io::Result<()> {
-    let letter = drive_letter(path).ok_or_else(|| io::Error::other("no drive letter"))?;
-    let status = std::process::Command::new("defrag.exe")
-        .args([format!("{letter}:"), "/X".to_string()])
-        .status()?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(io::Error::other(format!("defrag.exe exited with {status}")))
+    #[cfg(not(windows))]
+    {
+        let _ = path;
     }
 }
