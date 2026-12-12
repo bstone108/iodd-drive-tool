@@ -1,15 +1,18 @@
-//! Clear a contiguous free run before an image is created.
+//! Clear a contiguous free run before an image is created or converted.
 //!
 //! Windows reads `FSCTL_GET_VOLUME_BITMAP`, plans relocations with
 //! [`crate::core::planner`], and applies them with `FSCTL_MOVE_FILE`.
 //! Linux and macOS cannot see or move another file's extents, so they report
-//! that limitation and leave creation to the OS preallocator.
+//! that limitation and leave the write to the OS preallocator.
+//!
+//! A conversion passes its source path as pinned. That file is never relocated,
+//! even when it is the only image blocking a free run.
 
 use crate::core::error::Error;
 #[cfg(windows)]
 use crate::core::planner::{
-    check_placement, is_image_file_name, plan_contiguous_space, plan_defragment, ClearPlan,
-    ClusterBitmap, FileExtent, PlannedMove, VolumeFile,
+    check_placement, is_image_file_name, pin_source_files, plan_contiguous_space, plan_defragment,
+    ClearPlan, ClusterBitmap, FileExtent, PlannedMove, VolumeFile,
 };
 use crate::core::progress::Progress;
 #[cfg(windows)]
@@ -39,8 +42,68 @@ pub enum ClearStatus {
     },
 }
 
-#[cfg(not(windows))]
-const NON_WINDOWS_REASON: &str = "Pre-clearing volume free space is only available on Windows volumes. OS contiguous preallocation will still be attempted when creating.";
+/// Which sentence to use when a clear cannot run or the user can continue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ClearWording {
+    Create,
+    Convert,
+}
+
+impl ClearWording {
+    fn when(self) -> &'static str {
+        match self {
+            Self::Create => "when creating",
+            Self::Convert => "when converting",
+        }
+    }
+
+    fn unsupported(self) -> String {
+        format!(
+            "Pre-clearing volume free space is only available on Windows volumes. OS contiguous preallocation will still be attempted {}.",
+            self.when()
+        )
+    }
+
+    #[cfg(windows)]
+    fn anyway(self) -> &'static str {
+        match self {
+            Self::Create => "create the image anyway",
+            Self::Convert => "convert anyway",
+        }
+    }
+
+    #[cfg(windows)]
+    fn no_drive_letter(self) -> String {
+        format!(
+            "Contiguous space can only be cleared on a drive letter. OS contiguous preallocation will still be attempted {}.",
+            self.when()
+        )
+    }
+
+    #[cfg(windows)]
+    fn needs_elevation(self) -> String {
+        format!(
+            "Writing a relocation plan needs an elevated iODD Drive Tool. Restart as Administrator, or {}. OS contiguous preallocation will still be attempted {}.",
+            self.anyway(),
+            self.when()
+        )
+    }
+
+    #[cfg(windows)]
+    fn cancelled(self) -> &'static str {
+        match self {
+            Self::Create => "Cancelled while clearing contiguous space. Files already moved were left in place, and the image was not created.",
+            Self::Convert => "Cancelled while clearing contiguous space. Files already moved were left in place, and the image was not converted.",
+        }
+    }
+}
+
+struct ClearJob<'a> {
+    directory: &'a Path,
+    needed_bytes: u64,
+    pinned: Option<&'a Path>,
+    wording: ClearWording,
+}
 
 pub fn clear_contiguous_space<F>(
     directory: &Path,
@@ -51,17 +114,67 @@ pub fn clear_contiguous_space<F>(
 where
     F: FnMut(Progress) + ?Sized,
 {
+    clear_job(
+        &ClearJob {
+            directory,
+            needed_bytes,
+            pinned: None,
+            wording: ClearWording::Create,
+        },
+        cancel,
+        progress,
+    )
+}
+
+/// Clear space for a converted image. `source` is pinned when it is on the
+/// destination volume, so the file being read is never relocated.
+pub fn clear_for_conversion<F>(
+    directory: &Path,
+    needed_bytes: u64,
+    source: &Path,
+    cancel: &AtomicBool,
+    progress: &mut F,
+) -> Result<ClearStatus, Error>
+where
+    F: FnMut(Progress) + ?Sized,
+{
+    clear_job(
+        &ClearJob {
+            directory,
+            needed_bytes,
+            pinned: Some(source),
+            wording: ClearWording::Convert,
+        },
+        cancel,
+        progress,
+    )
+}
+
+fn clear_job<F>(
+    job: &ClearJob<'_>,
+    cancel: &AtomicBool,
+    progress: &mut F,
+) -> Result<ClearStatus, Error>
+where
+    F: FnMut(Progress) + ?Sized,
+{
     #[cfg(windows)]
     {
-        clear_windows(directory, needed_bytes, cancel, progress)
+        clear_windows(job, cancel, progress)
     }
     #[cfg(not(windows))]
     {
-        let _ = (directory, needed_bytes, cancel, progress);
+        let _ = (
+            job.directory,
+            job.needed_bytes,
+            job.pinned,
+            cancel,
+            progress,
+        );
         Ok(ClearStatus::UnableToClear {
             largest_free_clusters: 0,
             needed_clusters: 0,
-            reason: NON_WINDOWS_REASON.to_string(),
+            reason: job.wording.unsupported(),
         })
     }
 }
@@ -78,31 +191,42 @@ pub fn defrag_preserving_images<F>(
 where
     F: FnMut(Progress) + ?Sized,
 {
-    defrag_windows(path, cancel, progress)
+    defrag_windows(path, None, cancel, progress)
+}
+
+/// Same as [`defrag_preserving_images`], but `pinned` is never relocated.
+/// A conversion passes the source image so post-write defrag cannot move it.
+#[cfg(windows)]
+pub fn defrag_preserving_images_keeping<F>(
+    path: &Path,
+    pinned: Option<&Path>,
+    cancel: &AtomicBool,
+    progress: &mut F,
+) -> Result<Option<(ExtentReport, String)>, Error>
+where
+    F: FnMut(Progress) + ?Sized,
+{
+    defrag_windows(path, pinned, cancel, progress)
 }
 
 #[cfg(windows)]
 fn clear_windows<F>(
-    directory: &Path,
-    needed_bytes: u64,
+    job: &ClearJob<'_>,
     cancel: &AtomicBool,
     progress: &mut F,
 ) -> Result<ClearStatus, Error>
 where
     F: FnMut(Progress) + ?Sized,
 {
+    let needed_bytes = job.needed_bytes;
     if needed_bytes == 0 {
         return Ok(ClearStatus::Ready {
             target_lcn: 0,
             moves: 0,
         });
     }
-    let Some(letter) = drive_letter(directory) else {
-        return Ok(unable(
-            0,
-            0,
-            "Contiguous space can only be cleared on a drive letter. OS contiguous preallocation will still be attempted when creating.",
-        ));
+    let Some(letter) = drive_letter(job.directory) else {
+        return Ok(unable(0, 0, job.wording.no_drive_letter()));
     };
     progress(Progress::new(0, needed_bytes, "Reading volume layout"));
     let cluster_size = match cluster_size(letter) {
@@ -128,7 +252,7 @@ where
                 });
             }
             return Ok(elevation_or_unable(
-                "Writing a relocation plan needs an elevated iODD Drive Tool. Restart as Administrator, or create the image anyway. OS contiguous preallocation will still be attempted when creating.",
+                &job.wording.needs_elevation(),
                 bitmap.largest_free_run(),
                 needed_clusters,
             ));
@@ -149,7 +273,8 @@ where
     if cancel.load(Ordering::Relaxed) {
         return Err(Error::Cancelled);
     }
-    let listed = collect_files(letter, cancel, progress)?;
+    let mut listed = collect_files(letter, cancel, progress)?;
+    let pinned_ids = pin_listed(&mut listed, job.pinned);
     let files: Vec<VolumeFile> = listed.iter().map(|item| item.file.clone()).collect();
     let plan = plan_contiguous_space(&bitmap, cluster_size, needed_clusters, &files);
     let ClearPlan::Ready { target_lcn, moves } = plan else {
@@ -161,6 +286,13 @@ where
             moves: 0,
         });
     }
+    if moves_touch(&moves, &pinned_ids) {
+        return Ok(unable(
+            bitmap.largest_free_run(),
+            needed_clusters,
+            "The relocation plan would move the source image, so no files were moved.",
+        ));
+    }
     if !plan_is_safe(&bitmap, &files, &moves, needed_clusters, None) {
         return Ok(unable(
             bitmap.largest_free_run(),
@@ -168,7 +300,15 @@ where
             "The relocation plan could not prove every image stays in one fragment, so no files were moved.",
         ));
     }
-    if let Err(err) = execute_moves(&volume, &listed, &moves, cluster_size, cancel, progress) {
+    if let Err(err) = execute_moves(
+        &volume,
+        &listed,
+        &moves,
+        cluster_size,
+        cancel,
+        progress,
+        job.wording.cancelled(),
+    ) {
         if matches!(err, Error::Cancelled) || err.to_string().contains("Cancelled while clearing") {
             return Err(err);
         }
@@ -184,6 +324,7 @@ where
 #[cfg(windows)]
 fn defrag_windows<F>(
     path: &Path,
+    pinned: Option<&Path>,
     cancel: &AtomicBool,
     progress: &mut F,
 ) -> Result<Option<(ExtentReport, String)>, Error>
@@ -207,6 +348,7 @@ where
     };
     let mut listed = collect_files(letter, cancel, progress)?;
     ensure_target(&mut listed, path)?;
+    let pinned_ids = pin_listed(&mut listed, pinned.filter(|kept| !same_file(kept, path)));
     let Some(target) = listed.iter().find(|item| same_file(&item.path, path)) else {
         return Ok(None);
     };
@@ -216,6 +358,9 @@ where
     let ClearPlan::Ready { moves, .. } = plan else {
         return Ok(None);
     };
+    if moves_touch(&moves, &pinned_ids) {
+        return Ok(None);
+    }
     let needed = files
         .iter()
         .find(|file| file.id == target_id)
@@ -228,7 +373,15 @@ where
         let report = crate::platform::fragments::extent_report(path)?;
         return Ok(Some((report, "Already contiguous".to_string())));
     }
-    execute_moves(&volume, &listed, &moves, cluster_size, cancel, progress)?;
+    execute_moves(
+        &volume,
+        &listed,
+        &moves,
+        cluster_size,
+        cancel,
+        progress,
+        "Cancelled while clearing contiguous space. Files already moved were left in place.",
+    )?;
     let status = verify_clear(&volume, &listed, &moves, needed, Some(target_id))?;
     if !matches!(status, ClearStatus::Ready { .. }) {
         return Ok(None);
@@ -645,6 +798,32 @@ fn read_extents(path: &Path) -> Result<(Vec<FileExtent>, bool), Error> {
 }
 
 #[cfg(windows)]
+fn pin_listed(listed: &mut [ListedFile], pinned: Option<&Path>) -> Vec<u64> {
+    let Some(pinned) = pinned else {
+        return Vec::new();
+    };
+    let ids: Vec<u64> = listed
+        .iter()
+        .filter(|item| same_file(&item.path, pinned))
+        .map(|item| item.file.id)
+        .collect();
+    if ids.is_empty() {
+        return ids;
+    }
+    let mut snapshot: Vec<VolumeFile> = listed.iter().map(|item| item.file.clone()).collect();
+    pin_source_files(&mut snapshot, &ids);
+    for (item, file) in listed.iter_mut().zip(snapshot) {
+        item.file.movable = file.movable;
+    }
+    ids
+}
+
+#[cfg(windows)]
+fn moves_touch(moves: &[PlannedMove], pinned_ids: &[u64]) -> bool {
+    moves.iter().any(|step| pinned_ids.contains(&step.file_id))
+}
+
+#[cfg(windows)]
 fn ensure_target(listed: &mut Vec<ListedFile>, path: &Path) -> Result<(), Error> {
     if listed.iter().any(|item| same_file(&item.path, path)) {
         return Ok(());
@@ -675,6 +854,7 @@ fn execute_moves<F>(
     cluster_size: u64,
     cancel: &AtomicBool,
     progress: &mut F,
+    cancelled: &str,
 ) -> Result<(), Error>
 where
     F: FnMut(Progress) + ?Sized,
@@ -707,9 +887,7 @@ where
     let mut done = 0u64;
     for step in moves {
         if cancel.load(Ordering::Relaxed) {
-            return Err(Error::invalid(
-                "Cancelled while clearing contiguous space. Files already moved were left in place, and the image was not created.",
-            ));
+            return Err(Error::invalid(cancelled));
         }
         let Some((_, handle)) = handles.iter().find(|(id, _)| *id == step.file_id) else {
             return Err(Error::invalid(

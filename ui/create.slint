@@ -74,7 +74,7 @@ export component CreateTab inherits VerticalLayout {
         KindCard {
             title: "Floppy";
             extension: ".IMA";
-            detail: "1.44 MB, 80/2/18";
+            detail: "1.44 MB floppy";
             selected: root.image-kind == 2;
             clicked => {
                 root.kind-selected(2);
@@ -102,13 +102,6 @@ export component CreateTab inherits VerticalLayout {
         text: root.byte-label;
         color: Theme.muted;
         font-size: 11px;
-        vertical-stretch: 0;
-    }
-    Text {
-        text: "Set read-only on the iODD: Mode Setting → key 5";
-        color: Theme.muted;
-        font-size: 11px;
-        wrap: word-wrap;
         vertical-stretch: 0;
     }
 

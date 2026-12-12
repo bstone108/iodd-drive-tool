@@ -5,24 +5,28 @@
 //! the corrected behavior. Leave the test in place after the fix; it is the
 //! lock. Command-line reproductions belong in `scripts/run-test-harness.py`.
 
-use iodd_drive_tool::core::convert::{execute_conversion, ConvertOp, ConvertRequest};
+use iodd_drive_tool::core::convert::{
+    converted_output_bytes, execute_conversion, ConvertOp, ConvertRequest,
+};
 use iodd_drive_tool::core::create::{
     create_blank_image, create_blank_image_fast, fast_create_choice, fast_zero_ranges, ByteRange,
     CreateRequest, FastCreateChoice, FAST_HEAD_BYTES, FAST_TAIL_BYTES,
 };
+use iodd_drive_tool::core::detect::inspect_bytes;
 use iodd_drive_tool::core::error::Error;
 use iodd_drive_tool::core::limits::{FAT_MAX_FILE_BYTES, FLOPPY_144_BYTES, MIB};
 use iodd_drive_tool::core::planner::{
-    check_placement, is_image_file_name, plan_contiguous_space, plan_defragment, ClearPlan,
-    ClusterBitmap, FileExtent, VolumeFile,
+    check_placement, is_image_file_name, pin_source_files, plan_contiguous_space, plan_defragment,
+    ClearPlan, ClusterBitmap, FileExtent, VolumeFile,
 };
 use iodd_drive_tool::core::updater::{
     compare_versions, expected_sha256, parse_release_version, sha256_hex, should_auto_update,
     verify_sha256_file, Target, UpdateError, VersionRelation,
 };
 use iodd_drive_tool::core::validate::{validate_create, CreateForm, ImageKind, VolumeFacts};
+use iodd_drive_tool::core::vhd::{VhdFooter, VHD_FOOTER_LEN};
 #[cfg(not(windows))]
-use iodd_drive_tool::platform::{clear_contiguous_space, ClearStatus};
+use iodd_drive_tool::platform::{clear_contiguous_space, clear_for_conversion, ClearStatus};
 use std::sync::atomic::AtomicBool;
 
 #[test]
@@ -424,8 +428,174 @@ fn regression_preclear_off_windows_explains_the_limit() {
     match status {
         ClearStatus::UnableToClear { reason, .. } => {
             assert!(reason.contains("only available on Windows"), "{reason}");
+            assert!(reason.contains("when creating"), "{reason}");
             assert!(reason.contains("preallocation"), "{reason}");
         }
         other => panic!("expected the platform limitation, got {other:?}"),
     }
+}
+
+#[cfg(not(windows))]
+#[test]
+fn regression_convert_preclear_off_windows_explains_the_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source.vhd");
+    let status = clear_for_conversion(
+        dir.path(),
+        4096,
+        &source,
+        &AtomicBool::new(false),
+        &mut |_| {},
+    )
+    .unwrap();
+    match status {
+        ClearStatus::UnableToClear { reason, .. } => {
+            assert!(reason.contains("only available on Windows"), "{reason}");
+            assert!(reason.contains("when converting"), "{reason}");
+        }
+        other => panic!("expected the platform limitation, got {other:?}"),
+    }
+}
+
+#[test]
+fn regression_convert_preclear_size_matches_the_written_file() {
+    let payload = 64 * 1024usize;
+    let mut fixed = vec![0u8; payload];
+    fixed.extend_from_slice(&VhdFooter::fixed(payload as u64, 1, [7; 16]).to_bytes());
+    let fixed_inspection = inspect_bytes(&fixed, "vhd");
+    let to_dsk = ConvertOp::WriteRawDsk;
+    let to_vhd = ConvertOp::WriteFixed {
+        extension: "vhd".into(),
+    };
+    assert_eq!(
+        converted_output_bytes(&fixed_inspection, &to_dsk).unwrap(),
+        payload as u64
+    );
+    assert_eq!(
+        converted_output_bytes(&fixed_inspection, &to_vhd).unwrap(),
+        fixed.len() as u64
+    );
+    assert_eq!(
+        converted_output_bytes(
+            &fixed_inspection,
+            &ConvertOp::Rename {
+                extension: "rmd".into()
+            }
+        )
+        .unwrap(),
+        fixed.len() as u64
+    );
+
+    let mut legacy = vec![0u8; payload];
+    legacy.extend_from_slice(&VhdFooter::fixed(payload as u64, 2, [8; 16]).to_bytes()[..511]);
+    let legacy_inspection = inspect_bytes(&legacy, "vhd");
+    assert_eq!(
+        converted_output_bytes(&legacy_inspection, &to_vhd).unwrap(),
+        payload as u64 + VHD_FOOTER_LEN as u64
+    );
+    assert_eq!(
+        converted_output_bytes(&legacy_inspection, &to_dsk).unwrap(),
+        payload as u64
+    );
+    assert_eq!(
+        legacy.len() as u64 + 1,
+        payload as u64 + VHD_FOOTER_LEN as u64
+    );
+
+    let raw = vec![0u8; payload];
+    let raw_inspection = inspect_bytes(&raw, "img");
+    assert_eq!(
+        converted_output_bytes(&raw_inspection, &to_vhd).unwrap(),
+        payload as u64 + VHD_FOOTER_LEN as u64
+    );
+    assert_eq!(
+        converted_output_bytes(&raw_inspection, &ConvertOp::RewriteContiguous).unwrap(),
+        payload as u64
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("disk.vhd");
+    std::fs::write(&source, &fixed).unwrap();
+    let written = execute_conversion(
+        &ConvertRequest {
+            source: source.clone(),
+            op: ConvertOp::WriteRawDsk,
+            output_dir: dir.path().to_path_buf(),
+            output_stem: "disk".into(),
+            overwrite: false,
+        },
+        &AtomicBool::new(false),
+        &mut |_| {},
+    )
+    .unwrap();
+    let inspection = inspect_bytes(&fixed, "vhd");
+    let expected = converted_output_bytes(&inspection, &ConvertOp::WriteRawDsk).unwrap();
+    assert_eq!(std::fs::metadata(&written.path).unwrap().len(), expected);
+    assert_eq!(
+        std::fs::metadata(&source).unwrap().len(),
+        fixed.len() as u64
+    );
+    assert!(!ConvertOp::Rename {
+        extension: "rmd".into()
+    }
+    .writes_new_file(&source, &dir.path().join("disk.rmd")));
+    assert!(ConvertOp::WriteRawDsk.writes_new_file(&source, &written.path));
+    assert!(ConvertOp::Rename {
+        extension: "rmd".into()
+    }
+    .writes_new_file(&source, &dir.path().join("other").join("disk.rmd")));
+}
+
+#[test]
+fn regression_convert_preclear_pins_the_source_image() {
+    let mut movable = vec![
+        placed(1, "source.vhd", vec![extent(0, 0, 4)], true),
+        placed(2, "pagefile.sys", vec![extent(0, 6, 2)], false),
+        placed(3, "hiberfil.sys", vec![extent(0, 12, 4)], false),
+    ];
+    let bitmap = occupy(16, &movable);
+    let ClearPlan::Ready { moves, .. } = plan_contiguous_space(&bitmap, 4096, 6, &movable) else {
+        panic!("the source image can move when it is not pinned");
+    };
+    assert!(
+        moves.iter().any(|step| step.file_id == 1),
+        "unpinned source should be the file that moves: {moves:?}"
+    );
+
+    pin_source_files(&mut movable, &[1]);
+    assert!(!movable[0].movable);
+    match plan_contiguous_space(&bitmap, 4096, 6, &movable) {
+        ClearPlan::UnableToClear { reason, .. } => {
+            assert!(
+                reason.contains("unmovable") || reason.contains("image") || reason.contains("free"),
+                "{reason}"
+            );
+        }
+        ClearPlan::Ready { moves, .. } => {
+            panic!("pinned source would still be moved: {moves:?}")
+        }
+    }
+
+    let mut parked = vec![
+        placed(1, "source.vhd", vec![extent(0, 0, 4)], true),
+        placed(2, "notes.txt", vec![extent(0, 8, 4)], true),
+    ];
+    let bitmap = occupy(20, &parked);
+    pin_source_files(&mut parked, &[1]);
+    let ClearPlan::Ready { moves, .. } = plan_contiguous_space(&bitmap, 4096, 12, &parked) else {
+        panic!("a non-image can move while the source image stays put");
+    };
+    assert!(
+        moves.iter().all(|step| step.file_id != 1),
+        "source image was moved: {moves:?}"
+    );
+    assert!(
+        moves.iter().any(|step| step.file_id == 2),
+        "notes.txt should move out of the window: {moves:?}"
+    );
+    let check = check_placement(&bitmap, &parked, &moves, 12).unwrap();
+    let source = check.files.iter().find(|file| file.id == 1).unwrap();
+    assert_eq!(source.fragments, 1);
+    assert_eq!(source.runs, vec![(0, 4)]);
+    assert!(check.first_adequate_lcn.is_some());
 }

@@ -34,12 +34,33 @@ impl ConvertOp {
         !matches!(self, Self::Rename { .. })
     }
 
+    /// `true` when this operation allocates a new file rather than renaming
+    /// the source in place.
+    pub fn writes_new_file(&self, source: &Path, destination: &Path) -> bool {
+        match self {
+            Self::Rename { .. } => !same_directory(source, destination),
+            Self::WriteFixed { .. } | Self::WriteRawDsk | Self::RewriteContiguous => true,
+        }
+    }
+
     pub fn extension<'a>(&'a self, current: &'a str) -> &'a str {
         match self {
             Self::Rename { extension } | Self::WriteFixed { extension } => extension,
             Self::WriteRawDsk => "dsk",
             Self::RewriteContiguous => current,
         }
+    }
+}
+
+/// Exact byte length of the file this conversion writes.
+///
+/// Renames and rewrites keep the source length. Adding a fixed VHD footer
+/// grows the file by 512 bytes. Removing one shrinks it by 512, or by 511
+/// when the source has a legacy footer.
+pub fn converted_output_bytes(inspection: &Inspection, op: &ConvertOp) -> Result<u64, Error> {
+    match op {
+        ConvertOp::Rename { .. } | ConvertOp::RewriteContiguous => Ok(inspection.file_size),
+        ConvertOp::WriteFixed { .. } | ConvertOp::WriteRawDsk => output_size(inspection, op),
     }
 }
 
@@ -348,7 +369,7 @@ pub fn execute_conversion<F: FnMut(Progress) + ?Sized>(
     let destination = request.output_dir.join(&file_name);
     if destination == request.source {
         if let ConvertOp::Rename { .. } = &request.op {
-            return finish_existing(&destination);
+            return finish_existing(&destination, false);
         }
         return Err(Error::invalid(
             "Choose a different file name. Structural conversion does not overwrite the original.",
@@ -400,18 +421,13 @@ pub fn execute_conversion<F: FnMut(Progress) + ?Sized>(
             )
         },
     )?;
-    let (fragments, fragment_error) = match extent_report(&written) {
-        Ok(report) => (Some(report), None),
-        Err(err) => (None, Some(err.to_string())),
-    };
-    Ok(ConvertOutcome {
-        path: written,
-        fragments,
-        fragment_error,
-    })
+    finish_existing(&written, true)
 }
 
-fn finish_existing(path: &Path) -> Result<ConvertOutcome, Error> {
+fn finish_existing(path: &Path, slide_new_file: bool) -> Result<ConvertOutcome, Error> {
+    if slide_new_file {
+        crate::platform::try_move_new_file_contiguous(path);
+    }
     let (fragments, fragment_error) = match extent_report(path) {
         Ok(report) => (Some(report), None),
         Err(err) => (None, Some(err.to_string())),
@@ -433,12 +449,12 @@ fn rename_file(
     }
     if same_directory(source, destination) {
         crate::platform::replace_file(source, destination)?;
-        return finish_existing(destination);
+        return finish_existing(destination, false);
     }
     // A different folder gets a copy. The source file stays where it is.
     ensure_destination_dir(destination)?;
     std::fs::copy(source, destination)?;
-    finish_existing(destination)
+    finish_existing(destination, true)
 }
 
 fn rewrite_into<F: FnMut(Progress) + ?Sized>(
@@ -452,24 +468,16 @@ fn rewrite_into<F: FnMut(Progress) + ?Sized>(
     let extension = request.op.extension(&inspection.extension).to_string();
     let destination = request.output_dir.join(file_name(&stem, &extension));
     if destination == request.source {
-        let outcome = rewrite_contiguous(&request.source, cancel, progress)?;
-        return Ok(ConvertOutcome {
-            path: request.source.clone(),
-            fragments: Some(outcome.fragments),
-            fragment_error: None,
-        });
+        rewrite_contiguous(&request.source, cancel, progress)?;
+        return finish_existing(&request.source, true);
     }
     if destination.exists() && !request.overwrite {
         return Err(Error::AlreadyExists(destination));
     }
     ensure_destination_dir(&destination)?;
     std::fs::copy(&request.source, &destination)?;
-    let outcome = rewrite_contiguous(&destination, cancel, progress)?;
-    Ok(ConvertOutcome {
-        path: destination,
-        fragments: Some(outcome.fragments),
-        fragment_error: None,
-    })
+    rewrite_contiguous(&destination, cancel, progress)?;
+    finish_existing(&destination, true)
 }
 
 fn same_directory(source: &Path, destination: &Path) -> bool {

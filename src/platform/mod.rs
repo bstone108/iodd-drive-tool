@@ -13,9 +13,10 @@ mod valid_data;
 mod volume;
 
 pub use alloc::{replace_file, write_preallocated};
-pub use clear::{clear_contiguous_space, ClearStatus};
+pub use clear::{clear_contiguous_space, clear_for_conversion, ClearStatus};
 pub use defrag::{
-    make_contiguous, rewrite_contiguous, try_move_new_file_contiguous, DefragOutcome,
+    consolidate_new_image, make_contiguous, rewrite_contiguous, try_move_new_file_contiguous,
+    DefragOutcome,
 };
 pub use fragments::{extent_report, ExtentReport};
 pub use updater::{open_url, stage_release, StageOutcome, StagedUpdate};
