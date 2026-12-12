@@ -11,7 +11,7 @@ use crate::core::error::Error;
 use crate::core::progress::Progress;
 use crate::platform::alloc::{preallocate, replace_file, sync_parent};
 #[cfg(windows)]
-use crate::platform::clear::defrag_preserving_images;
+use crate::platform::clear::{defrag_preserving_images, defrag_preserving_images_keeping};
 use crate::platform::fragments::{extent_report, ExtentReport};
 #[cfg(windows)]
 use crate::platform::fragments::{FreeRunCursor, RetrievedExtent};
@@ -391,6 +391,37 @@ unsafe fn move_with_handles(
         dest += i64::from(clusters);
     }
     Ok(())
+}
+
+/// After a converted image is written, try to leave it as one extent.
+///
+/// The new file may be slid into an existing free run. If it is still
+/// fragmented, the image-preserving planner may move other files, but only
+/// when every moved image finishes as one fragment. `pinned` is never moved.
+/// Pass the conversion source. When `pinned` is the file just written, it is
+/// the defrag target and is not treated as pinned.
+pub fn consolidate_new_image(path: &Path, pinned: Option<&Path>) {
+    #[cfg(windows)]
+    {
+        if elevation() != Elevation::Elevated {
+            return;
+        }
+        let Ok(report) = extent_report(path) else {
+            return;
+        };
+        if report.contiguous && !report.sparse {
+            return;
+        }
+        if matches!(try_move_file(path), Ok(Some(_))) {
+            return;
+        }
+        let cancel = AtomicBool::new(false);
+        let _ = defrag_preserving_images_keeping(path, pinned, &cancel, &mut |_| {});
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (path, pinned);
+    }
 }
 
 /// After a new image is written, move that file alone into an existing free

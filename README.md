@@ -16,7 +16,7 @@ The data partition may be NTFS, exFAT, or FAT32. The tool shows which filesystem
 | `.vhd` | Fixed VHD of size N, plus a 512-byte footer | Fixed USB hard disk |
 | `.ima` | Raw 1,474,560 bytes (80 cylinders, 2 heads, 18 sectors, 512-byte sectors) | Floppy |
 
-Write protection is not a property of the file. On these enclosures it is **Mode Setting → key 5**. The Create tab says so, and there is no read-only toggle in the tool.
+Write protection is not a property of the file. On these enclosures it is **Mode Setting → key 5**. There is no read-only toggle in the tool.
 
 Each folder can hold 32 items. Images are limited to 2040 GiB, the fixed-VHD ceiling. This tool does not create or convert ISO or other optical images.
 
@@ -90,7 +90,7 @@ When nothing applies, the screen says why: already an iODD `.ima` with no other 
 - Linux: `FS_IOC_FIEMAP`
 - macOS: `F_LOG2PHYS_EXT`
 
-The Create tab can clear a contiguous free run before writing. The checkbox is on by default. `src/core/planner.rs` is a pure planner: it searches the volume bitmap for a free run, and when none exists it plans moves that free one. Image files (`.vhd`, `.rmd`, `.ima`, `.dsk`, `.iso`, `.vmdk`, `.vhdx`, `.img`) may be parked temporarily, but every accepted plan finishes with each moved image in a single extent. Non-image files prefer one run and may be split when that is the only way to gather the space. If no plan can prove that, nothing is moved and the Create tab asks whether to create the image anyway.
+The Create and Convert tabs can clear a contiguous free run before writing. Both checkboxes are on by default. Convert sizes that run from the exact output length (the source length, or that length plus or minus a 512-byte VHD footer) and pins the source image so the clear never relocates the file being read. `src/core/planner.rs` is a pure planner: it searches the volume bitmap for a free run, and when none exists it plans moves that free one. Image files (`.vhd`, `.rmd`, `.ima`, `.dsk`, `.iso`, `.vmdk`, `.vhdx`, `.img`) may be parked temporarily, but every accepted plan finishes with each moved image in a single extent. Non-image files prefer one run and may be split when that is the only way to gather the space. If no plan can prove that, nothing is moved and the tab asks whether to continue anyway. After the new file is written, its fragment count is checked. A fragmented result is slid into one free run when that is safe, or consolidated with the same image rule, and the banner reports the fragment status.
 
 `src/platform/defrag.rs` repairs a single file with the same rule:
 
@@ -174,6 +174,7 @@ iodd-drive-tool create --kind floppy --output-dir ./out --name boot
 iodd-drive-tool create --kind hard --size "1 MiB" --output-dir ./out --name disk
 iodd-drive-tool inspect ./out/disk.vhd
 iodd-drive-tool convert ./out/disk.vhd --op to-dsk --output-dir ./out --name disk
+iodd-drive-tool convert ./out/disk.vhd --op to-dsk --output-dir ./out --name disk --no-clear-space
 iodd-drive-tool fragments ./out/boot.ima
 ```
 

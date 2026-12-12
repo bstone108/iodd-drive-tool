@@ -1,4 +1,4 @@
-import { Button, LineEdit } from "std-widgets.slint";
+import { Button, CheckBox, LineEdit } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import {
     ActionButton,
@@ -41,12 +41,18 @@ export component ConvertTab inherits VerticalLayout {
     in-out property <string> result-text;
     in-out property <bool> show-defrag;
     in-out property <bool> show-elevate;
+    in-out property <bool> clear-space: true;
+    in-out property <string> clear-warning;
+    in-out property <bool> show-clear-elevate;
 
     callback browse-source();
     callback source-edited(string);
     callback choose-option(int);
     callback output-stem-edited(string);
     callback browse-output();
+    callback clear-space-toggled();
+    callback convert-anyway-clicked();
+    callback dismiss-clear-warning();
     callback convert-clicked();
     callback cancel-clicked();
     callback defrag-clicked();
@@ -214,6 +220,75 @@ export component ConvertTab inherits VerticalLayout {
             }
             SuffixBadge {
                 text: root.output-extension;
+            }
+        }
+    }
+
+    HorizontalLayout {
+        spacing: 12px;
+        vertical-stretch: 0;
+        alignment: start;
+        CheckBox {
+            text: "Clear contiguous space before converting";
+            font-size: 12px;
+            checked <=> root.clear-space;
+            enabled: !root.busy;
+            toggled => {
+                root.clear-space-toggled();
+            }
+        }
+    }
+
+    if root.clear-warning != "": Rectangle {
+        vertical-stretch: 0;
+        background: Theme.warn-bg;
+        border-radius: 6px;
+        VerticalLayout {
+            padding: 6px;
+            spacing: 4px;
+            alignment: start;
+            Text {
+                text: root.clear-warning;
+                color: Theme.warn-ink;
+                font-size: 12px;
+                wrap: word-wrap;
+                vertical-stretch: 0;
+            }
+            HorizontalLayout {
+                spacing: 6px;
+                height: 28px;
+                vertical-stretch: 0;
+                alignment: start;
+                Button {
+                    text: "Convert anyway";
+                    primary: true;
+                    height: 28px;
+                    enabled: !root.busy;
+                    clicked => {
+                        root.convert-anyway-clicked();
+                    }
+                }
+                Button {
+                    text: "Cancel";
+                    height: 28px;
+                    enabled: !root.busy;
+                    clicked => {
+                        root.dismiss-clear-warning();
+                    }
+                }
+            }
+            if root.show-clear-elevate: HorizontalLayout {
+                height: 28px;
+                vertical-stretch: 0;
+                alignment: start;
+                Button {
+                    text: "Restart as Administrator";
+                    height: 28px;
+                    enabled: !root.busy;
+                    clicked => {
+                        root.elevate-clicked();
+                    }
+                }
             }
         }
     }

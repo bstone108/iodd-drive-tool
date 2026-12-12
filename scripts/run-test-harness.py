@@ -7,7 +7,7 @@ Runs, in order:
 2. ``cargo test`` (unit tests, ``tests/images.rs``, and ``tests/regression.rs``)
 3. A debug build of ``iodd-drive-tool``, then headless smoke checks in a temp
    directory: create ``.ima`` / ``.vhd`` / ``.rmd``, inspect them, convert a
-   VHD to raw ``.dsk``, and print fragment reports.
+   VHD to raw ``.dsk`` with and without ``--clear-space``, and print fragment reports.
 
 Usage: ``python3 scripts/run-test-harness.py`` from the repository root.
 """
@@ -129,12 +129,36 @@ def smoke(binary: Path) -> None:
                 str(folder),
                 "--name",
                 "disk",
+                "--no-clear-space",
             ]
         )
         dsk = Path(field(converted, "wrote"))
         assert dsk.is_file()
         assert dsk.stat().st_size == 1024 * 1024
+        assert field(converted, "clear-space") == "off"
         assert vhd.is_file(), "conversion must keep the original"
+        assert vhd.stat().st_size == 1024 * 1024 + 512
+
+        cleared = run(
+            [
+                str(binary),
+                "convert",
+                str(vhd),
+                "--op",
+                "to-dsk",
+                "--output-dir",
+                str(folder),
+                "--name",
+                "disk-cleared",
+                "--clear-space",
+            ]
+        )
+        cleared_dsk = Path(field(cleared, "wrote"))
+        assert cleared_dsk.is_file()
+        assert cleared_dsk.stat().st_size == 1024 * 1024
+        assert field(cleared, "clear-space") in {"ready", "skipped"}
+        assert vhd.is_file(), "pre-clear must not modify the source image"
+        assert vhd.stat().st_size == 1024 * 1024 + 512
 
         fragments = run([str(binary), "fragments", str(ima)])
         assert field(fragments, "fragments")

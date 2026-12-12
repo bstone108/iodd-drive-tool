@@ -55,6 +55,9 @@ export component AppWindow inherits Window {
     in-out property <string> output-extension: "";
     in-out property <bool> output-visible: false;
     in-out property <bool> convert-enabled: false;
+    in-out property <bool> convert-clear-space: true;
+    in-out property <string> convert-clear-warning: "";
+    in-out property <bool> convert-show-clear-elevate: false;
     in-out property <bool> update-banner: false;
     in-out property <string> update-banner-text: "";
     in-out property <bool> update-ready: false;
@@ -81,6 +84,9 @@ export component AppWindow inherits Window {
     callback choose-option(int);
     callback output-stem-edited(string);
     callback browse-output();
+    callback convert-clear-space-toggled();
+    callback convert-anyway-clicked();
+    callback dismiss-convert-clear-warning();
     callback convert-clicked();
     callback check-updates();
     callback relaunch-update();
@@ -141,6 +147,8 @@ export component AppWindow inherits Window {
                         active: root.tab == 0;
                         clicked => {
                             root.tab = 0;
+                            root.dismiss-clear-warning();
+                            root.dismiss-convert-clear-warning();
                         }
                     }
                     TabButton {
@@ -148,6 +156,8 @@ export component AppWindow inherits Window {
                         active: root.tab == 1;
                         clicked => {
                             root.tab = 1;
+                            root.dismiss-clear-warning();
+                            root.dismiss-convert-clear-warning();
                         }
                     }
                     Rectangle {
@@ -251,6 +261,9 @@ export component AppWindow inherits Window {
                     result-text <=> root.result-text;
                     show-defrag <=> root.show-defrag;
                     show-elevate <=> root.show-elevate;
+                    clear-space <=> root.convert-clear-space;
+                    clear-warning <=> root.convert-clear-warning;
+                    show-clear-elevate <=> root.convert-show-clear-elevate;
                     browse-source => {
                         root.browse-source();
                     }
@@ -265,6 +278,15 @@ export component AppWindow inherits Window {
                     }
                     browse-output => {
                         root.browse-output();
+                    }
+                    clear-space-toggled => {
+                        root.convert-clear-space-toggled();
+                    }
+                    convert-anyway-clicked => {
+                        root.convert-anyway-clicked();
+                    }
+                    dismiss-clear-warning => {
+                        root.dismiss-convert-clear-warning();
                     }
                     convert-clicked => {
                         root.convert-clicked();
@@ -360,83 +382,92 @@ export component AppWindow inherits Window {
 
     if root.show-about: Rectangle {
         background: #00000066;
-        Rectangle {
-            x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2;
-            width: 420px;
-            horizontal-stretch: 0;
-            vertical-stretch: 0;
-            background: Theme.card;
-            border-radius: 10px;
-            border-width: 1px;
-            border-color: Theme.line;
-            VerticalLayout {
-                padding: 14px;
-                spacing: 8px;
-                alignment: start;
-                vertical-stretch: 0;
-                Text {
-                    text: "iODD Drive Tool";
-                    font-size: 16px;
-                    font-weight: 600;
-                    color: Theme.ink;
-                    vertical-stretch: 0;
-                }
-                Text {
-                    text: root.version-label;
-                    color: Theme.muted;
-                    font-size: 12px;
-                    vertical-stretch: 0;
-                }
-                Text {
-                    text: "Creates blank iODD images and converts existing ones. The enclosure mounts them; the computer formats them.";
-                    wrap: word-wrap;
-                    font-size: 12px;
-                    color: Theme.ink;
-                    vertical-stretch: 0;
-                }
+        width: 100%;
+        height: 100%;
+        VerticalLayout {
+            alignment: center;
+            padding: 16px;
+            HorizontalLayout {
+                alignment: center;
                 Rectangle {
-                    min-height: 115px;
-                    preferred-height: 115px;
+                    width: min(420px, parent.width);
+                    horizontal-stretch: 0;
                     vertical-stretch: 0;
-                    clip: true;
-                    AboutSlint {
-                        width: 100%;
-                        height: 100%;
-                    }
-                }
-                if root.update-status != "": Text {
-                    text: root.update-status;
-                    wrap: word-wrap;
-                    font-size: 12px;
-                    color: Theme.ink;
-                    vertical-stretch: 0;
-                }
-                HorizontalLayout {
-                    alignment: end;
-                    spacing: 6px;
-                    vertical-stretch: 0;
-                    Button {
-                        text: "Check for updates";
-                        height: 30px;
-                        enabled: !root.update-busy;
-                        clicked => {
-                            root.check-updates();
+                    background: Theme.card;
+                    border-radius: 10px;
+                    border-width: 1px;
+                    border-color: Theme.line;
+                    VerticalLayout {
+                        padding: 14px;
+                        spacing: 8px;
+                        alignment: start;
+                        Text {
+                            text: "iODD Drive Tool";
+                            font-size: 16px;
+                            font-weight: 600;
+                            color: Theme.ink;
+                            vertical-stretch: 0;
                         }
-                    }
-                    if root.update-ready: Button {
-                        text: "Relaunch";
-                        height: 30px;
-                        primary: true;
-                        clicked => {
-                            root.relaunch-update();
+                        Text {
+                            text: root.version-label;
+                            color: Theme.muted;
+                            font-size: 12px;
+                            vertical-stretch: 0;
                         }
-                    }
-                    Button {
-                        text: "Close";
-                        height: 30px;
-                        clicked => {
-                            root.dismiss-about();
+                        Text {
+                            text: "Creates blank iODD images and converts existing ones. The enclosure mounts them; the computer formats them.";
+                            wrap: word-wrap;
+                            font-size: 12px;
+                            color: Theme.ink;
+                            vertical-stretch: 0;
+                        }
+                        // AboutSlint prefers 100% of its parent, which would stretch the
+                        // card. The logo is 212×97 and the caption is two lines, so this
+                        // box is tall enough for both and the buttons stay below it.
+                        Rectangle {
+                            vertical-stretch: 0;
+                            horizontal-stretch: 1;
+                            height: 196px;
+                            clip: true;
+                            AboutSlint {
+                                width: 100%;
+                                height: 100%;
+                            }
+                        }
+                        if root.update-status != "": Text {
+                            text: root.update-status;
+                            wrap: word-wrap;
+                            font-size: 12px;
+                            color: Theme.ink;
+                            vertical-stretch: 0;
+                        }
+                        HorizontalLayout {
+                            alignment: end;
+                            spacing: 6px;
+                            vertical-stretch: 0;
+                            Button {
+                                text: "Check for updates";
+                                height: 30px;
+                                enabled: !root.update-busy;
+                                clicked => {
+                                    root.check-updates();
+                                }
+                            }
+                            if root.update-ready: Button {
+                                text: "Relaunch";
+                                height: 30px;
+                                primary: true;
+                                clicked => {
+                                    root.relaunch-update();
+                                }
+                            }
+                            Button {
+                                text: "Close";
+                                height: 30px;
+                                clicked => {
+                                    root.dismiss-about();
+                                }
+                            }
                         }
                     }
                 }

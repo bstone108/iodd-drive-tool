@@ -4,7 +4,8 @@
 slint::include_modules!();
 
 use crate::core::convert::{
-    execute_conversion, plan_conversion, ConvertOp, ConvertRequest, PlannedOp,
+    converted_output_bytes, execute_conversion, plan_conversion, ConvertOp, ConvertRequest,
+    PlannedOp,
 };
 use crate::core::create::{
     create_blank_image, create_blank_image_fast, fast_create_choice, is_ntfs, CreateRequest,
@@ -19,9 +20,9 @@ use crate::core::updater::{
 };
 use crate::core::validate::{validate_create, CreateForm, ImageKind};
 use crate::platform::{
-    clear_contiguous_space, elevation, extent_report, make_contiguous, open_url, relaunch_elevated,
-    relaunch_elevated_with_args, stage_release, volume_facts, ClearStatus, Elevation, StageOutcome,
-    StagedUpdate,
+    clear_contiguous_space, clear_for_conversion, consolidate_new_image, elevation, extent_report,
+    make_contiguous, open_url, relaunch_elevated, relaunch_elevated_with_args, stage_release,
+    volume_facts, ClearStatus, Elevation, StageOutcome, StagedUpdate,
 };
 use slint::{ComponentHandle, ModelRc, VecModel, Weak};
 use std::cell::{Cell, RefCell};
@@ -418,7 +419,36 @@ fn wire(ui: &AppWindow, session: &Rc<Session>) {
         let session = session.clone();
         ui.on_convert_clicked(move || {
             let Some(ui) = weak.upgrade() else { return };
+            session.skip_clear.set(false);
             begin_convert(&ui, &session, false);
+        });
+    }
+    {
+        let weak = weak.clone();
+        let session = session.clone();
+        ui.on_convert_clear_space_toggled(move || {
+            if let Some(ui) = weak.upgrade() {
+                dismiss_convert_clear_warning(&ui);
+            }
+            session.skip_clear.set(false);
+        });
+    }
+    {
+        let weak = weak.clone();
+        let session = session.clone();
+        ui.on_convert_anyway_clicked(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            session.skip_clear.set(true);
+            dismiss_convert_clear_warning(&ui);
+            begin_convert(&ui, &session, false);
+        });
+    }
+    {
+        let weak = weak.clone();
+        ui.on_dismiss_convert_clear_warning(move || {
+            if let Some(ui) = weak.upgrade() {
+                dismiss_convert_clear_warning(&ui);
+            }
         });
     }
 }
@@ -535,10 +565,18 @@ fn begin_create(ui: &AppWindow, session: &Rc<Session>, overwrite: bool) {
             match clear_contiguous_space(&request.directory, needed_bytes, cancel, progress)? {
                 ClearStatus::Ready { .. } => {}
                 ClearStatus::UnableToClear { reason, .. } => {
-                    return Ok(Finished::clear_blocked(clear_warning_text(&reason), false));
+                    return Ok(Finished::clear_blocked(
+                        clear_warning_text(&reason, "Create the image anyway?"),
+                        false,
+                        false,
+                    ));
                 }
                 ClearStatus::NeedsElevation { reason } => {
-                    return Ok(Finished::clear_blocked(clear_warning_text(&reason), true));
+                    return Ok(Finished::clear_blocked(
+                        clear_warning_text(&reason, "Create the image anyway?"),
+                        true,
+                        false,
+                    ));
                 }
             }
         }
@@ -566,19 +604,23 @@ fn dismiss_clear_warning(ui: &AppWindow) {
     ui.set_show_clear_elevate(false);
 }
 
-fn clear_warning_text(reason: &str) -> String {
+fn dismiss_convert_clear_warning(ui: &AppWindow) {
+    ui.set_convert_clear_warning("".into());
+    ui.set_convert_show_clear_elevate(false);
+}
+
+fn clear_warning_text(reason: &str, question: &str) -> String {
     let reason = reason.trim();
-    if reason
-        .to_ascii_lowercase()
-        .contains("create the image anyway")
-    {
+    let lower = reason.to_ascii_lowercase();
+    if lower.contains("create the image anyway") || lower.contains("convert anyway") {
         reason.to_string()
     } else {
-        format!("{reason} Create the image anyway?")
+        format!("{reason} {question}")
     }
 }
 
 fn refresh_convert(ui: &AppWindow, session: &Rc<Session>) {
+    dismiss_convert_clear_warning(ui);
     let source_text = ui.get_source_path().to_string();
     let path = PathBuf::from(&source_text);
     ui.set_result_text("".into());
@@ -674,6 +716,7 @@ fn clear_convert(ui: &AppWindow, session: &Rc<Session>) {
 }
 
 fn apply_selection(ui: &AppWindow, session: &Rc<Session>) {
+    dismiss_convert_clear_warning(ui);
     let index = ui.get_selected_option();
     let plans = session.plans.borrow();
     let Some(plan) = plans.get(index as usize) else {
@@ -726,6 +769,15 @@ fn begin_convert(ui: &AppWindow, session: &Rc<Session>, overwrite: bool) {
         ui.set_show_overwrite(true);
         return;
     }
+    let skip_clear = session.skip_clear.get();
+    session.skip_clear.set(false);
+    let writes_new = plan.op.writes_new_file(&source, &destination);
+    let clear_first = ui.get_convert_clear_space() && !skip_clear && writes_new;
+    let source_for_pin = if writes_new && destination != source {
+        Some(source.clone())
+    } else {
+        None
+    };
     let request = ConvertRequest {
         source,
         op: plan.op,
@@ -739,16 +791,49 @@ fn begin_convert(ui: &AppWindow, session: &Rc<Session>, overwrite: bool) {
     let output = session.output.clone();
     mark_busy(ui);
     spawn(weak, cancel, move |cancel, progress| {
+        if clear_first {
+            let inspection = inspect_file(&request.source)?;
+            let needed = converted_output_bytes(&inspection, &request.op)?;
+            match clear_for_conversion(
+                &request.output_dir,
+                needed,
+                &request.source,
+                cancel,
+                progress,
+            )? {
+                ClearStatus::Ready { .. } => {}
+                ClearStatus::UnableToClear { reason, .. } => {
+                    return Ok(Finished::clear_blocked(
+                        clear_warning_text(&reason, "Convert anyway?"),
+                        false,
+                        true,
+                    ));
+                }
+                ClearStatus::NeedsElevation { reason } => {
+                    return Ok(Finished::clear_blocked(
+                        clear_warning_text(&reason, "Convert anyway?"),
+                        true,
+                        true,
+                    ));
+                }
+            }
+        }
         let outcome = execute_conversion(&request, cancel, progress)?;
-        let show_defrag = outcome
-            .fragments
+        if writes_new {
+            consolidate_new_image(&outcome.path, source_for_pin.as_deref());
+        }
+        let (fragments, fragment_error) = match extent_report(&outcome.path) {
+            Ok(report) => (Some(report), None),
+            Err(err) => (outcome.fragments.clone(), Some(err.to_string())),
+        };
+        let show_defrag = fragments
             .as_ref()
             .is_some_and(|report| !report.contiguous || report.sparse)
             && !matches!(request.op, ConvertOp::RewriteContiguous);
         let message = outcome_message(
             &outcome.path,
-            outcome.fragments.as_ref().map(|report| report.summary()),
-            outcome.fragment_error.as_deref(),
+            fragments.as_ref().map(|report| report.summary()),
+            fragment_error.as_deref(),
         );
         *output.lock().unwrap_or_else(|err| err.into_inner()) = Some(outcome.path);
         Ok(Finished::done(message, show_defrag, false))
@@ -793,6 +878,7 @@ struct Finished {
     show_elevate: bool,
     clear_warning: String,
     show_clear_elevate: bool,
+    clear_for_convert: bool,
 }
 
 impl Finished {
@@ -803,16 +889,18 @@ impl Finished {
             show_elevate,
             clear_warning: String::new(),
             show_clear_elevate: false,
+            clear_for_convert: false,
         }
     }
 
-    fn clear_blocked(warning: String, elevate: bool) -> Self {
+    fn clear_blocked(warning: String, elevate: bool, convert: bool) -> Self {
         Self {
             message: String::new(),
             show_defrag: false,
             show_elevate: false,
             clear_warning: warning,
             show_clear_elevate: elevate,
+            clear_for_convert: convert,
         }
     }
 }
@@ -855,9 +943,18 @@ where
                         ui.set_result_text(finished.message.into());
                         ui.set_show_defrag(finished.show_defrag);
                         ui.set_show_elevate(finished.show_elevate);
-                        ui.set_clear_warning(finished.clear_warning.into());
-                        ui.set_show_clear_elevate(finished.show_clear_elevate);
-                        refresh_create(&ui);
+                        if finished.clear_for_convert {
+                            ui.set_convert_clear_warning(finished.clear_warning.into());
+                            ui.set_convert_show_clear_elevate(finished.show_clear_elevate);
+                            ui.set_clear_warning("".into());
+                            ui.set_show_clear_elevate(false);
+                        } else {
+                            ui.set_clear_warning(finished.clear_warning.into());
+                            ui.set_show_clear_elevate(finished.show_clear_elevate);
+                            ui.set_convert_clear_warning("".into());
+                            ui.set_convert_show_clear_elevate(false);
+                        }
+                        refresh_after_work(&ui);
                     }
                     Err(err) => {
                         ui.set_result_text(err.to_string().into());
@@ -867,12 +964,25 @@ where
                                 || (elevation() == Elevation::NotElevated
                                     && err.to_string().contains("Administrator")),
                         );
-                        refresh_create(&ui);
+                        refresh_after_work(&ui);
                     }
                 }
             });
         })
         .ok();
+}
+
+fn refresh_after_work(ui: &AppWindow) {
+    refresh_create(ui);
+    let stem_ok = !normalize_stem(ui.get_output_stem().as_str()).is_empty();
+    let folder_ok = !ui.get_output_folder().is_empty();
+    ui.set_convert_enabled(
+        stem_ok
+            && folder_ok
+            && ui.get_selected_option() >= 0
+            && ui.get_output_visible()
+            && !ui.get_busy(),
+    );
 }
 
 fn mark_busy(ui: &AppWindow) {
@@ -883,6 +993,7 @@ fn mark_busy(ui: &AppWindow) {
     ui.set_show_defrag(false);
     ui.set_show_elevate(false);
     dismiss_clear_warning(ui);
+    dismiss_convert_clear_warning(ui);
     ui.set_create_enabled(false);
     ui.set_convert_enabled(false);
 }

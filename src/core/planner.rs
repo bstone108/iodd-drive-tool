@@ -28,6 +28,23 @@ pub fn is_image_file_name(name: &str) -> bool {
         })
 }
 
+/// Mark these file ids immovable.
+///
+/// A conversion pins its source image when that file lives on the destination
+/// volume. The planner then treats its clusters as blocked and will not emit
+/// a move for it. Other images may still move, but only when the finished plan
+/// leaves every moved image in one fragment.
+pub fn pin_source_files(files: &mut [VolumeFile], ids: &[u64]) {
+    if ids.is_empty() {
+        return;
+    }
+    for file in files.iter_mut() {
+        if ids.contains(&file.id) {
+            file.movable = false;
+        }
+    }
+}
+
 /// One allocated run of a file. `vcn` is the file's cluster offset.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileExtent {
