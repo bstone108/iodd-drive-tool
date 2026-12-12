@@ -8,7 +8,13 @@
 use iodd_drive_tool::core::create::{create_blank_image, CreateRequest};
 use iodd_drive_tool::core::error::Error;
 use iodd_drive_tool::core::limits::{FAT_MAX_FILE_BYTES, FLOPPY_144_BYTES, MIB};
+use iodd_drive_tool::core::planner::{
+    check_placement, is_image_file_name, plan_contiguous_space, plan_defragment, ClearPlan,
+    ClusterBitmap, FileExtent, VolumeFile,
+};
 use iodd_drive_tool::core::validate::{validate_create, CreateForm, ImageKind, VolumeFacts};
+#[cfg(not(windows))]
+use iodd_drive_tool::platform::{clear_contiguous_space, ClearStatus};
 use std::sync::atomic::AtomicBool;
 
 #[test]
@@ -71,4 +77,187 @@ fn regression_floppy_create_is_exactly_one_point_four_four_megabytes() {
     .unwrap();
     assert_eq!(outcome.file_bytes, 1_474_560);
     assert_eq!(std::fs::metadata(&outcome.path).unwrap().len(), 1_474_560);
+}
+
+fn extent(vcn: u64, lcn: u64, clusters: u64) -> FileExtent {
+    FileExtent { vcn, lcn, clusters }
+}
+
+fn placed(id: u64, name: &str, extents: Vec<FileExtent>, movable: bool) -> VolumeFile {
+    VolumeFile {
+        id,
+        name: name.to_string(),
+        is_image: is_image_file_name(name),
+        extents,
+        movable,
+    }
+}
+
+fn occupy(count: u64, files: &[VolumeFile]) -> ClusterBitmap {
+    let mut bitmap = ClusterBitmap::new(count);
+    for file in files {
+        for extent in &file.extents {
+            bitmap.set_used(extent.lcn, extent.clusters);
+        }
+    }
+    bitmap
+}
+
+#[test]
+fn regression_planner_existing_free_run_needs_no_moves() {
+    let files = vec![placed(1, "notes.txt", vec![extent(0, 0, 4)], true)];
+    let bitmap = occupy(20, &files);
+    match plan_contiguous_space(&bitmap, 4096, 8, &files) {
+        ClearPlan::Ready { target_lcn, moves } => {
+            assert_eq!(target_lcn, 4);
+            assert!(moves.is_empty());
+        }
+        ClearPlan::UnableToClear { reason, .. } => panic!("{reason}"),
+    }
+}
+
+#[test]
+fn regression_planner_splits_a_blocking_non_image_but_not_an_image() {
+    let blocked = vec![
+        placed(2, "pagefile.sys", vec![extent(0, 6, 2)], false),
+        placed(3, "hiberfil.sys", vec![extent(0, 10, 6)], false),
+    ];
+    let notes = placed(1, "notes.txt", vec![extent(0, 0, 4)], true);
+    let mut files = vec![notes];
+    files.extend(blocked.clone());
+    let bitmap = occupy(16, &files);
+    let ClearPlan::Ready { moves, .. } = plan_contiguous_space(&bitmap, 4096, 4, &files) else {
+        panic!("non-image should split into the two free runs");
+    };
+    assert!(moves.len() >= 2);
+    let check = check_placement(&bitmap, &files, &moves, 4).unwrap();
+    assert!(check.first_adequate_lcn.is_some());
+
+    files[0] = placed(1, "disk.vhd", vec![extent(0, 0, 4)], true);
+    let bitmap = occupy(16, &files);
+    match plan_contiguous_space(&bitmap, 4096, 4, &files) {
+        ClearPlan::UnableToClear {
+            reason,
+            largest_free_clusters,
+            needed_clusters,
+        } => {
+            assert!(reason.contains("image"), "{reason}");
+            assert_eq!(largest_free_clusters, 2);
+            assert_eq!(needed_clusters, 4);
+        }
+        ClearPlan::Ready { moves, .. } => panic!("image was split: {moves:?}"),
+    }
+}
+
+#[test]
+fn regression_planner_moves_an_image_only_as_one_extent() {
+    let files = vec![
+        placed(1, "disk.VHD", vec![extent(0, 0, 4)], true),
+        placed(2, "pagefile.sys", vec![extent(0, 6, 2)], false),
+        placed(3, "hiberfil.sys", vec![extent(0, 12, 4)], false),
+    ];
+    let bitmap = occupy(16, &files);
+    let ClearPlan::Ready { moves, .. } = plan_contiguous_space(&bitmap, 4096, 6, &files) else {
+        panic!("image has a contiguous destination");
+    };
+    let check = check_placement(&bitmap, &files, &moves, 6).unwrap();
+    let image = check.files.iter().find(|file| file.id == 1).unwrap();
+    assert_eq!(image.fragments, 1);
+    assert_eq!(image.runs, vec![(8, 4)]);
+    assert!(check.first_adequate_lcn.is_some());
+}
+
+#[test]
+fn regression_planner_skips_unmovable_windows_and_keeps_destinations_disjoint() {
+    let files = vec![
+        placed(1, "pagefile.sys", vec![extent(0, 0, 4)], false),
+        placed(2, "notes.txt", vec![extent(0, 4, 3)], true),
+        placed(3, "hiberfil.sys", vec![extent(0, 8, 2)], false),
+    ];
+    let bitmap = occupy(13, &files);
+    let ClearPlan::Ready { moves, .. } = plan_contiguous_space(&bitmap, 4096, 4, &files) else {
+        panic!("movable window should clear");
+    };
+    assert!(moves.iter().all(|step| step.file_id == 2));
+    let check = check_placement(&bitmap, &files, &moves, 4).unwrap();
+    assert_eq!(
+        check.files.iter().find(|file| file.id == 1).unwrap().runs,
+        vec![(0, 4)]
+    );
+
+    let files = vec![
+        placed(1, "a.txt", vec![extent(0, 0, 3)], true),
+        placed(2, "b.txt", vec![extent(0, 3, 3)], true),
+        placed(3, "pagefile.sys", vec![extent(0, 6, 3)], false),
+        placed(4, "hiberfil.sys", vec![extent(0, 12, 1)], false),
+        placed(5, "swapfile.sys", vec![extent(0, 16, 2)], false),
+    ];
+    let bitmap = occupy(18, &files);
+    let ClearPlan::Ready { moves, .. } = plan_contiguous_space(&bitmap, 4096, 6, &files) else {
+        panic!("two files should both move");
+    };
+    let mut ranges: Vec<(u64, u64)> = moves
+        .iter()
+        .map(|step| (step.dest_lcn, step.dest_lcn + step.cluster_count))
+        .collect();
+    ranges.sort();
+    assert_eq!(ranges.len(), 2);
+    assert!(ranges[0].1 <= ranges[1].0);
+    check_placement(&bitmap, &files, &moves, 6).unwrap();
+}
+
+#[test]
+fn regression_planner_defrag_never_splits_another_image() {
+    let intact = vec![
+        placed(1, "disk.vhd", vec![extent(0, 0, 2), extent(2, 4, 2)], true),
+        placed(2, "other.iso", vec![extent(0, 2, 2)], true),
+        placed(3, "pagefile.sys", vec![extent(0, 8, 2)], false),
+        placed(4, "hiberfil.sys", vec![extent(0, 12, 2)], false),
+    ];
+    let bitmap = occupy(16, &intact);
+    let ClearPlan::Ready { moves, .. } = plan_defragment(&bitmap, 4096, &intact, 1) else {
+        panic!("target can be parked and rebuilt without touching other.iso");
+    };
+    assert!(moves.iter().all(|step| step.file_id != 2), "{moves:?}");
+    let check = check_placement(&bitmap, &intact, &moves, 4).unwrap();
+    assert_eq!(
+        check
+            .files
+            .iter()
+            .find(|file| file.id == 1)
+            .unwrap()
+            .fragments,
+        1
+    );
+    assert_eq!(
+        check.files.iter().find(|file| file.id == 2).unwrap().runs,
+        vec![(2, 2)]
+    );
+
+    let blocked = vec![
+        placed(1, "disk.vhd", vec![extent(0, 0, 2), extent(2, 6, 2)], true),
+        placed(2, "other.iso", vec![extent(0, 2, 4)], true),
+        placed(3, "pagefile.sys", vec![extent(0, 10, 2)], false),
+        placed(4, "hiberfil.sys", vec![extent(0, 12, 4)], false),
+    ];
+    let bitmap = occupy(16, &blocked);
+    match plan_defragment(&bitmap, 4096, &blocked, 1) {
+        ClearPlan::UnableToClear { reason, .. } => assert!(reason.contains("image"), "{reason}"),
+        ClearPlan::Ready { moves, .. } => panic!("other image would be split: {moves:?}"),
+    }
+}
+
+#[cfg(not(windows))]
+#[test]
+fn regression_preclear_off_windows_explains_the_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let status =
+        clear_contiguous_space(dir.path(), 4096, &AtomicBool::new(false), &mut |_| {}).unwrap();
+    match status {
+        ClearStatus::UnableToClear { reason, .. } => {
+            assert!(reason.contains("only available on Windows"), "{reason}");
+            assert!(reason.contains("preallocation"), "{reason}");
+        }
+        other => panic!("expected the platform limitation, got {other:?}"),
+    }
 }

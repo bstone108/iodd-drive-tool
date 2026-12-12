@@ -7,9 +7,9 @@ import { TabButton } from "widgets.slint";
 export component AppWindow inherits Window {
     title: "iODD Drive Tool";
     preferred-width: 960px;
-    preferred-height: 760px;
+    preferred-height: 800px;
     min-width: 760px;
-    min-height: 640px;
+    min-height: 680px;
     background: Theme.canvas;
     default-font-size: 14px;
 
@@ -31,6 +31,9 @@ export component AppWindow inherits Window {
     in-out property <string> result-text: "";
     in-out property <bool> show-defrag: false;
     in-out property <bool> show-elevate: false;
+    in-out property <bool> clear-space: true;
+    in-out property <string> clear-warning: "";
+    in-out property <bool> show-clear-elevate: false;
     in-out property <bool> show-about: false;
     in-out property <bool> show-overwrite: false;
     in-out property <string> overwrite-message: "";
@@ -54,7 +57,10 @@ export component AppWindow inherits Window {
     callback size-edited(string);
     callback browse-folder();
     callback name-edited(string);
+    callback clear-space-toggled();
     callback create-clicked();
+    callback create-anyway-clicked();
+    callback dismiss-clear-warning();
     callback cancel-clicked();
     callback defrag-clicked();
     callback elevate-clicked();
@@ -165,6 +171,9 @@ export component AppWindow inherits Window {
                     result-text <=> root.result-text;
                     show-defrag <=> root.show-defrag;
                     show-elevate <=> root.show-elevate;
+                    clear-space <=> root.clear-space;
+                    clear-warning <=> root.clear-warning;
+                    show-clear-elevate <=> root.show-clear-elevate;
                     kind-selected(index) => {
                         root.kind-selected(index);
                     }
@@ -177,8 +186,17 @@ export component AppWindow inherits Window {
                     name-edited(value) => {
                         root.name-edited(value);
                     }
+                    clear-space-toggled => {
+                        root.clear-space-toggled();
+                    }
                     create-clicked => {
                         root.create-clicked();
+                    }
+                    create-anyway-clicked => {
+                        root.create-anyway-clicked();
+                    }
+                    dismiss-clear-warning => {
+                        root.dismiss-clear-warning();
                     }
                     cancel-clicked => {
                         root.cancel-clicked();

@@ -14,10 +14,11 @@ use crate::core::progress::Progress;
 use crate::core::size::{format_bytes, format_bytes_short};
 use crate::core::validate::{validate_create, CreateForm, ImageKind};
 use crate::platform::{
-    elevation, extent_report, make_contiguous, relaunch_elevated, volume_facts, Elevation,
+    clear_contiguous_space, elevation, extent_report, make_contiguous, relaunch_elevated,
+    volume_facts, ClearStatus, Elevation,
 };
 use slint::{ComponentHandle, ModelRc, VecModel, Weak};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -35,6 +36,7 @@ struct Session {
     output: Arc<Mutex<Option<PathBuf>>>,
     cancel: RefCell<Arc<AtomicBool>>,
     pending: RefCell<Pending>,
+    skip_clear: Cell<bool>,
 }
 
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
@@ -50,6 +52,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         output: Arc::new(Mutex::new(None)),
         cancel: RefCell::new(Arc::new(AtomicBool::new(false))),
         pending: RefCell::new(Pending::None),
+        skip_clear: Cell::new(false),
     });
     wire(&ui, &session);
     refresh_create(&ui);
@@ -64,6 +67,7 @@ fn wire(ui: &AppWindow, session: &Rc<Session>) {
         let weak = weak.clone();
         ui.on_kind_selected(move |index| {
             let Some(ui) = weak.upgrade() else { return };
+            dismiss_clear_warning(&ui);
             ui.set_image_kind(index);
             if index == 2 {
                 ui.set_size_locked(true);
@@ -81,6 +85,7 @@ fn wire(ui: &AppWindow, session: &Rc<Session>) {
         let weak = weak.clone();
         ui.on_size_edited(move |_| {
             if let Some(ui) = weak.upgrade() {
+                dismiss_clear_warning(&ui);
                 refresh_create(&ui);
             }
         });
@@ -89,6 +94,7 @@ fn wire(ui: &AppWindow, session: &Rc<Session>) {
         let weak = weak.clone();
         ui.on_name_edited(move |_| {
             if let Some(ui) = weak.upgrade() {
+                dismiss_clear_warning(&ui);
                 refresh_create(&ui);
             }
         });
@@ -101,6 +107,7 @@ fn wire(ui: &AppWindow, session: &Rc<Session>) {
                 .set_title("Save folder")
                 .pick_folder()
             {
+                dismiss_clear_warning(&ui);
                 ui.set_folder(path.to_string_lossy().to_string().into());
                 refresh_create(&ui);
             }
@@ -111,7 +118,36 @@ fn wire(ui: &AppWindow, session: &Rc<Session>) {
         let session = session.clone();
         ui.on_create_clicked(move || {
             let Some(ui) = weak.upgrade() else { return };
+            session.skip_clear.set(false);
             begin_create(&ui, &session, false);
+        });
+    }
+    {
+        let weak = weak.clone();
+        let session = session.clone();
+        ui.on_clear_space_toggled(move || {
+            if let Some(ui) = weak.upgrade() {
+                dismiss_clear_warning(&ui);
+            }
+            session.skip_clear.set(false);
+        });
+    }
+    {
+        let weak = weak.clone();
+        let session = session.clone();
+        ui.on_create_anyway_clicked(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            session.skip_clear.set(true);
+            dismiss_clear_warning(&ui);
+            begin_create(&ui, &session, false);
+        });
+    }
+    {
+        let weak = weak.clone();
+        ui.on_dismiss_clear_warning(move || {
+            if let Some(ui) = weak.upgrade() {
+                dismiss_clear_warning(&ui);
+            }
         });
     }
     {
@@ -170,6 +206,7 @@ fn wire(ui: &AppWindow, session: &Rc<Session>) {
                 ui.set_show_overwrite(false);
             }
             *session.pending.borrow_mut() = Pending::None;
+            session.skip_clear.set(false);
         });
     }
     {
@@ -342,6 +379,10 @@ fn begin_create(ui: &AppWindow, session: &Rc<Session>, overwrite: bool) {
         ui.set_show_overwrite(true);
         return;
     }
+    let skip_clear = session.skip_clear.get();
+    session.skip_clear.set(false);
+    let clear_first = ui.get_clear_space() && !skip_clear;
+    let needed_bytes = validation.file_bytes;
     let request = CreateRequest {
         kind: form.kind,
         virtual_bytes: validation.virtual_bytes,
@@ -355,6 +396,17 @@ fn begin_create(ui: &AppWindow, session: &Rc<Session>, overwrite: bool) {
     let output = session.output.clone();
     mark_busy(ui);
     spawn(weak, cancel, move |cancel, progress| {
+        if clear_first {
+            match clear_contiguous_space(&request.directory, needed_bytes, cancel, progress)? {
+                ClearStatus::Ready { .. } => {}
+                ClearStatus::UnableToClear { reason, .. } => {
+                    return Ok(Finished::clear_blocked(clear_warning_text(&reason), false));
+                }
+                ClearStatus::NeedsElevation { reason } => {
+                    return Ok(Finished::clear_blocked(clear_warning_text(&reason), true));
+                }
+            }
+        }
         let outcome = create_blank_image(&request, cancel, progress)?;
         let message = outcome_message(
             &outcome.path,
@@ -366,12 +418,25 @@ fn begin_create(ui: &AppWindow, session: &Rc<Session>, overwrite: bool) {
             .as_ref()
             .is_some_and(|report| !report.contiguous || report.sparse);
         *output.lock().unwrap_or_else(|err| err.into_inner()) = Some(outcome.path);
-        Ok(Finished {
-            message,
-            show_defrag,
-            show_elevate: false,
-        })
+        Ok(Finished::done(message, show_defrag, false))
     });
+}
+
+fn dismiss_clear_warning(ui: &AppWindow) {
+    ui.set_clear_warning("".into());
+    ui.set_show_clear_elevate(false);
+}
+
+fn clear_warning_text(reason: &str) -> String {
+    let reason = reason.trim();
+    if reason
+        .to_ascii_lowercase()
+        .contains("create the image anyway")
+    {
+        reason.to_string()
+    } else {
+        format!("{reason} Create the image anyway?")
+    }
 }
 
 fn refresh_convert(ui: &AppWindow, session: &Rc<Session>) {
@@ -533,11 +598,7 @@ fn begin_convert(ui: &AppWindow, session: &Rc<Session>, overwrite: bool) {
             outcome.fragment_error.as_deref(),
         );
         *output.lock().unwrap_or_else(|err| err.into_inner()) = Some(outcome.path);
-        Ok(Finished {
-            message,
-            show_defrag,
-            show_elevate: false,
-        })
+        Ok(Finished::done(message, show_defrag, false))
     });
 }
 
@@ -562,11 +623,11 @@ fn start_defrag(ui: &AppWindow, session: &Rc<Session>, path: PathBuf) {
                     outcome.fragments.summary()
                 );
                 *output.lock().unwrap_or_else(|err| err.into_inner()) = Some(path);
-                Ok(Finished {
+                Ok(Finished::done(
                     message,
-                    show_defrag: !outcome.fragments.contiguous,
-                    show_elevate: false,
-                })
+                    !outcome.fragments.contiguous,
+                    false,
+                ))
             }
             Err(err) => Err(err),
         },
@@ -577,6 +638,30 @@ struct Finished {
     message: String,
     show_defrag: bool,
     show_elevate: bool,
+    clear_warning: String,
+    show_clear_elevate: bool,
+}
+
+impl Finished {
+    fn done(message: String, show_defrag: bool, show_elevate: bool) -> Self {
+        Self {
+            message,
+            show_defrag,
+            show_elevate,
+            clear_warning: String::new(),
+            show_clear_elevate: false,
+        }
+    }
+
+    fn clear_blocked(warning: String, elevate: bool) -> Self {
+        Self {
+            message: String::new(),
+            show_defrag: false,
+            show_elevate: false,
+            clear_warning: warning,
+            show_clear_elevate: elevate,
+        }
+    }
 }
 
 fn spawn<Work>(weak: Weak<AppWindow>, cancel: Arc<AtomicBool>, work: Work)
@@ -617,6 +702,9 @@ where
                         ui.set_result_text(finished.message.into());
                         ui.set_show_defrag(finished.show_defrag);
                         ui.set_show_elevate(finished.show_elevate);
+                        ui.set_clear_warning(finished.clear_warning.into());
+                        ui.set_show_clear_elevate(finished.show_clear_elevate);
+                        refresh_create(&ui);
                     }
                     Err(err) => {
                         ui.set_result_text(err.to_string().into());
@@ -626,6 +714,7 @@ where
                                 || (elevation() == Elevation::NotElevated
                                     && err.to_string().contains("Administrator")),
                         );
+                        refresh_create(&ui);
                     }
                 }
             });
@@ -640,6 +729,7 @@ fn mark_busy(ui: &AppWindow) {
     ui.set_result_text("".into());
     ui.set_show_defrag(false);
     ui.set_show_elevate(false);
+    dismiss_clear_warning(ui);
     ui.set_create_enabled(false);
     ui.set_convert_enabled(false);
 }

@@ -67,6 +67,31 @@ pub fn summarize_extents(
     }
 }
 
+/// `true` when allocated clusters form one run and the file has no holes.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn single_allocated_extent(extents: &[RetrievedExtent]) -> bool {
+    if extents.iter().any(|extent| extent.lcn < 0) {
+        return false;
+    }
+    let mut runs: Vec<(i64, i64)> = extents
+        .iter()
+        .filter(|extent| extent.lcn >= 0 && extent.next_vcn > extent.start_vcn)
+        .map(|extent| (extent.lcn, extent.next_vcn - extent.start_vcn))
+        .collect();
+    if runs.is_empty() {
+        return false;
+    }
+    runs.sort_by_key(|run| run.0);
+    let mut end = runs[0].0 + runs[0].1;
+    for (start, len) in runs.iter().skip(1) {
+        if *start != end {
+            return false;
+        }
+        end += len;
+    }
+    true
+}
+
 /// `FSCTL_GET_RETRIEVAL_POINTERS` output: count at 0, starting VCN at 8,
 /// then `next_vcn`/`lcn` pairs at offset 16. Little-endian.
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -388,7 +413,7 @@ fn extent_report_windows(
 }
 
 #[cfg(windows)]
-unsafe fn read_retrieval_pointers(
+pub(crate) unsafe fn read_retrieval_pointers(
     handle: windows_sys::Win32::Foundation::HANDLE,
 ) -> Result<Vec<RetrievedExtent>, Error> {
     use windows_sys::Win32::System::Ioctl::FSCTL_GET_RETRIEVAL_POINTERS;
@@ -456,6 +481,42 @@ mod tests {
         let report = summarize_extents(&extents, 20 * 4096, 10 * 4096);
         assert!(report.sparse);
         assert!(!report.contiguous);
+    }
+
+    #[test]
+    fn adjacent_retrieval_runs_count_as_one_extent() {
+        let split = [
+            RetrievedExtent {
+                start_vcn: 0,
+                next_vcn: 4,
+                lcn: 10,
+            },
+            RetrievedExtent {
+                start_vcn: 4,
+                next_vcn: 8,
+                lcn: 14,
+            },
+        ];
+        assert!(single_allocated_extent(&split));
+        let gap = [
+            RetrievedExtent {
+                start_vcn: 0,
+                next_vcn: 4,
+                lcn: 10,
+            },
+            RetrievedExtent {
+                start_vcn: 4,
+                next_vcn: 8,
+                lcn: 20,
+            },
+        ];
+        assert!(!single_allocated_extent(&gap));
+        let hole = [RetrievedExtent {
+            start_vcn: 0,
+            next_vcn: 4,
+            lcn: -1,
+        }];
+        assert!(!single_allocated_extent(&hole));
     }
 
     #[test]

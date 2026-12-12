@@ -84,16 +84,18 @@ When nothing applies, the screen says why: already an iODD `.ima` with no other 
 - Linux: `FS_IOC_FIEMAP`
 - macOS: `F_LOG2PHYS_EXT`
 
-`src/platform/defrag.rs` repairs a single file:
+The Create tab can clear a contiguous free run before writing. The checkbox is on by default. `src/core/planner.rs` is a pure planner: it searches the volume bitmap for a free run, and when none exists it plans moves that free one. Image files (`.vhd`, `.rmd`, `.ima`, `.dsk`, `.iso`, `.vmdk`, `.vhdx`, `.img`) may be parked temporarily, but every accepted plan finishes with each moved image in a single extent. Non-image files prefer one run and may be split when that is the only way to gather the space. If no plan can prove that, nothing is moved and the Create tab asks whether to create the image anyway.
 
-- Windows looks for a free run in `FSCTL_GET_VOLUME_BITMAP` and moves the file's clusters with `FSCTL_MOVE_FILE`. That needs a volume handle, which usually means an elevated process. If the process is not elevated, the tool says so and can relaunch itself with `runas`. When no single free run exists and the process is elevated, it may run `defrag.exe <drive>: /X` once and retry.
-- Linux and macOS (and Windows, when a cluster move is not available) preallocate a new file, copy, fsync, compare every byte, and only then replace the original. If the filesystem will not hand out a better layout, the original stays and the message says the host does not expose online block movement.
+`src/platform/defrag.rs` repairs a single file with the same rule:
+
+- Windows reads `FSCTL_GET_VOLUME_BITMAP`, plans with that module, and moves clusters with `FSCTL_MOVE_FILE`. That needs a volume handle, which usually means an elevated process. If the process is not elevated, the tool says so and can relaunch itself with `runas`. It does not run `defrag.exe /X`, because consolidating free space that way can split another image.
+- Linux and macOS cannot read another file's extents or move them. Pre-clear reports that, and creation still asks the OS for a contiguous allocation. When a cluster move is not available, the tool preallocates a new file, copies, fsyncs, compares every byte, and only then replaces the original. If the filesystem will not hand out a better layout, the original stays and the message says the host does not expose online block movement.
 
 ## Architecture
 
 ```
-src/core/        size parser, VHD footer, detection, create, convert
-src/platform/    preallocate, volume info, extent counts, defrag
+src/core/        size parser, VHD footer, detection, create, convert, free-space planner
+src/platform/    preallocate, volume info, extent counts, contiguous clear, defrag
 src/app.rs       Slint callbacks and the worker thread
 ui/*.slint       layout, Fluent style, light and dark palette
 ```

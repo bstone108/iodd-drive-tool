@@ -36,6 +36,18 @@ pub fn volume_facts(directory: &Path, destination: &Path) -> Result<VolumeFacts,
     })
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn drive_letter(path: &Path) -> Option<char> {
+    let text = path.to_string_lossy();
+    let mut chars = text.chars();
+    let letter = chars.next()?;
+    if chars.next() == Some(':') && letter.is_ascii_alphabetic() {
+        Some(letter.to_ascii_uppercase())
+    } else {
+        None
+    }
+}
+
 pub fn elevation() -> Elevation {
     #[cfg(windows)]
     {

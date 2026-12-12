@@ -1,4 +1,4 @@
-//! Image size, VHD layout, detection, and conversion.
+//! Image size, VHD layout, detection, conversion, and contiguous-space planning.
 //!
 //! This module does not know about Slint. Host-specific allocation and
 //! fragmentation live in [`crate::platform`] and are called from the create,
@@ -13,6 +13,7 @@ pub mod detect;
 pub mod error;
 pub mod limits;
 pub mod names;
+pub mod planner;
 pub mod progress;
 pub mod size;
 pub mod validate;
