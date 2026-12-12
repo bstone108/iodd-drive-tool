@@ -7,6 +7,7 @@ mod alloc;
 mod archive;
 mod clear;
 mod defrag;
+mod dialog;
 mod fragments;
 mod updater;
 mod valid_data;
@@ -18,6 +19,7 @@ pub use defrag::{
     consolidate_new_image, make_contiguous, rewrite_contiguous, try_move_new_file_contiguous,
     DefragOutcome,
 };
+pub use dialog::{pick_folder, FolderPick};
 pub use fragments::{extent_report, ExtentReport};
 pub use updater::{open_url, stage_release, StageOutcome, StagedUpdate};
 pub use valid_data::try_set_valid_data;

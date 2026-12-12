@@ -7,18 +7,25 @@
 #![forbid(unsafe_code)]
 
 pub mod convert;
+pub mod convert_form;
 pub mod copy;
 pub mod create;
 pub mod detect;
 pub mod error;
+pub mod iso;
 pub mod limits;
 pub mod names;
 pub mod planner;
 pub mod progress;
+pub mod qcow2;
 pub mod size;
 pub mod updater;
 pub mod validate;
+pub mod vdi;
 pub mod vhd;
+pub mod vhdx;
+pub mod virtual_disk;
+pub mod vmdk;
 
 pub use convert::{execute_conversion, plan_conversion, ConvertOp, ConvertRequest, PlannedOp};
 pub use create::{create_blank_image, CreateOutcome, CreateRequest};

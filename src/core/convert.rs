@@ -9,10 +9,15 @@ use crate::core::error::Error;
 use crate::core::limits::{MAX_DISK_BYTES, SECTOR_BYTES};
 use crate::core::names::{extension_of, file_name, normalize_stem, validate_stem};
 use crate::core::progress::Progress;
+use crate::core::qcow2;
+use crate::core::vdi;
 use crate::core::vhd::{
     bitmap_bytes_for_block, bitmap_sector_present, DynamicHeader, VhdFooter, DYNAMIC_HEADER_LEN,
     VHD_FOOTER_LEN,
 };
+use crate::core::vhdx;
+use crate::core::virtual_disk::{write_decoded, VirtualDisk};
+use crate::core::vmdk;
 use crate::platform::{
     extent_report, rewrite_contiguous, volume_facts, write_preallocated, ExtentReport,
 };
@@ -94,6 +99,9 @@ pub struct ConvertOutcome {
 }
 
 pub fn plan_conversion(inspection: &Inspection, extents: Option<u32>) -> ConversionPlan {
+    if let Some(reason) = &inspection.decode_error {
+        return blocked(reason.clone());
+    }
     let mut options = Vec::new();
     let fragmented = extents.is_some_and(|count| count > 1);
     match &inspection.format {
@@ -115,18 +123,13 @@ pub fn plan_conversion(inspection: &Inspection, extents: Option<u32>) -> Convers
                 "Differencing VHD images need their parent disk, which this tool does not resolve.",
             );
         }
-        DetectedFormat::Vhdx => {
-            return blocked(
-                "VHDX is not an iODD image. The enclosure expects a 512-byte-sector fixed VHD, and VHDX files may use 4K logical sectors.",
-            );
-        }
-        DetectedFormat::SparseVmdk => {
-            return blocked(
-                "Sparse VMDK is not supported. A fixed VHD that was renamed to .vmdk can be relabeled, but this file is a sparse extent.",
-            );
-        }
-        DetectedFormat::VmdkDescriptor => {
-            return blocked("This is a VMDK text descriptor, not a disk image.");
+        DetectedFormat::Qcow2 { .. }
+        | DetectedFormat::Vhdx { .. }
+        | DetectedFormat::SparseVmdk { .. }
+        | DetectedFormat::VmdkDescriptor { .. }
+        | DetectedFormat::Vdi { .. } => plan_decoded(inspection, &mut options),
+        DetectedFormat::Iso9660 { .. } | DetectedFormat::Udf { .. } => {
+            plan_optical(inspection, &mut options);
         }
         DetectedFormat::RawFloppy(_) => {
             plan_floppy(inspection, fragmented, &mut options);
@@ -281,6 +284,67 @@ fn plan_floppy(inspection: &Inspection, fragmented: bool, options: &mut Vec<Plan
     }
 }
 
+fn plan_decoded(inspection: &Inspection, options: &mut Vec<PlannedOp>) {
+    if inspection.virtual_size == 0 || !inspection.virtual_size.is_multiple_of(SECTOR_BYTES) {
+        return;
+    }
+    let name = inspection.format.label();
+    if inspection.virtual_size > MAX_DISK_BYTES {
+        options.push(write_dsk(
+            "Save as raw disk (.DSK)",
+            format!(
+                "{name} is larger than 2040 GiB, so a VHD or RMD is not available. The virtual disk is decoded into a new raw file. The original is kept."
+            ),
+        ));
+        return;
+    }
+    options.push(write_fixed(
+        "vhd",
+        "Convert to fixed hard disk (.VHD)",
+        format!(
+            "Decodes the {name} virtual disk and writes a contiguous fixed VHD. Unallocated space becomes zeros. The original file is kept."
+        ),
+    ));
+    options.push(write_fixed(
+        "rmd",
+        "Convert to removable flash (.RMD)",
+        format!(
+            "Decodes the {name} virtual disk and writes a contiguous fixed VHD with a .rmd name. Unallocated space becomes zeros. The original file is kept."
+        ),
+    ));
+    options.push(write_dsk(
+        "Save as raw disk (.DSK)",
+        format!(
+            "Decodes the {name} virtual disk into a contiguous raw .DSK. The original file is kept."
+        ),
+    ));
+}
+
+fn plan_optical(inspection: &Inspection, options: &mut Vec<PlannedOp>) {
+    if inspection.virtual_size == 0 || !inspection.virtual_size.is_multiple_of(SECTOR_BYTES) {
+        return;
+    }
+    let note = "iODD already mounts this file as an optical disc. This copies the disc sectors into a new disk image and does not extract files. The original is kept.";
+    if inspection.virtual_size > MAX_DISK_BYTES {
+        options.push(write_dsk(
+            "Copy disc sectors to raw .DSK",
+            format!("{note} A VHD or RMD is not available above 2040 GiB."),
+        ));
+        return;
+    }
+    options.push(write_fixed(
+        "vhd",
+        "Copy disc sectors to fixed hard disk (.VHD)",
+        note,
+    ));
+    options.push(write_fixed(
+        "rmd",
+        "Copy disc sectors to removable flash (.RMD)",
+        note,
+    ));
+    options.push(write_dsk("Copy disc sectors to raw .DSK", note));
+}
+
 fn plan_raw(inspection: &Inspection, fragmented: bool, options: &mut Vec<PlannedOp>) {
     if inspection.virtual_size > MAX_DISK_BYTES {
         if inspection.extension != "dsk" {
@@ -317,21 +381,21 @@ fn rename(extension: &str, title: &str, detail: &str) -> PlannedOp {
     }
 }
 
-fn write_fixed(extension: &str, title: &str, detail: &str) -> PlannedOp {
+fn write_fixed(extension: &str, title: &str, detail: impl Into<String>) -> PlannedOp {
     PlannedOp {
         op: ConvertOp::WriteFixed {
             extension: extension.to_string(),
         },
         title: title.to_string(),
-        detail: detail.to_string(),
+        detail: detail.into(),
     }
 }
 
-fn write_dsk(title: &str, detail: &str) -> PlannedOp {
+fn write_dsk(title: &str, detail: impl Into<String>) -> PlannedOp {
     PlannedOp {
         op: ConvertOp::WriteRawDsk,
         title: title.to_string(),
-        detail: detail.to_string(),
+        detail: detail.into(),
     }
 }
 
@@ -511,10 +575,27 @@ fn output_size(inspection: &Inspection, op: &ConvertOp) -> Result<u64, Error> {
             Ok(inspection.file_size - footer as u64)
         }
         (DetectedFormat::DynamicVhd { .. }, ConvertOp::WriteRawDsk) => Ok(inspection.virtual_size),
+        (format, ConvertOp::WriteFixed { .. }) if decoded_size(format) => {
+            Ok(inspection.virtual_size + VHD_FOOTER_LEN as u64)
+        }
+        (format, ConvertOp::WriteRawDsk) if decoded_size(format) => Ok(inspection.virtual_size),
         _ => Err(Error::invalid(
             "That conversion does not write a new image.",
         )),
     }
+}
+
+fn decoded_size(format: &DetectedFormat) -> bool {
+    matches!(
+        format,
+        DetectedFormat::Qcow2 { readable: true, .. }
+            | DetectedFormat::Vhdx { readable: true, .. }
+            | DetectedFormat::SparseVmdk { readable: true, .. }
+            | DetectedFormat::VmdkDescriptor { readable: true }
+            | DetectedFormat::Vdi { readable: true, .. }
+            | DetectedFormat::Iso9660 { .. }
+            | DetectedFormat::Udf { .. }
+    )
 }
 
 fn write_structural<F: FnMut(Progress) + ?Sized>(
@@ -541,6 +622,62 @@ fn write_structural<F: FnMut(Progress) + ?Sized>(
             cancel,
             progress,
         ),
+        (
+            DetectedFormat::Iso9660 { .. } | DetectedFormat::Udf { .. },
+            ConvertOp::WriteFixed { .. },
+        ) => copy_then_footer(
+            source,
+            inspection.virtual_size,
+            output,
+            file_bytes,
+            cancel,
+            progress,
+        ),
+        (DetectedFormat::Iso9660 { .. } | DetectedFormat::Udf { .. }, ConvertOp::WriteRawDsk) => {
+            let mut input = File::open(source)?;
+            copy_bytes(
+                &mut input,
+                output,
+                inspection.virtual_size,
+                0,
+                file_bytes,
+                "Copying disc sectors",
+                cancel,
+                progress,
+            )
+        }
+        (
+            DetectedFormat::Qcow2 { readable: true, .. }
+            | DetectedFormat::Vhdx { readable: true, .. }
+            | DetectedFormat::SparseVmdk { readable: true, .. }
+            | DetectedFormat::VmdkDescriptor { readable: true }
+            | DetectedFormat::Vdi { readable: true, .. },
+            ConvertOp::WriteFixed { .. },
+        ) => write_container(
+            source,
+            &inspection.format,
+            output,
+            true,
+            file_bytes,
+            cancel,
+            progress,
+        ),
+        (
+            DetectedFormat::Qcow2 { readable: true, .. }
+            | DetectedFormat::Vhdx { readable: true, .. }
+            | DetectedFormat::SparseVmdk { readable: true, .. }
+            | DetectedFormat::VmdkDescriptor { readable: true }
+            | DetectedFormat::Vdi { readable: true, .. },
+            ConvertOp::WriteRawDsk,
+        ) => write_container(
+            source,
+            &inspection.format,
+            output,
+            false,
+            file_bytes,
+            cancel,
+            progress,
+        ),
         (DetectedFormat::FixedVhd { legacy_footer, .. }, ConvertOp::WriteFixed { .. }) => {
             let payload = inspection.file_size - if *legacy_footer { 511 } else { 512 };
             copy_then_footer(source, payload, output, file_bytes, cancel, progress)
@@ -561,6 +698,40 @@ fn write_structural<F: FnMut(Progress) + ?Sized>(
         }
         _ => Err(Error::invalid(
             "That conversion does not write a new image.",
+        )),
+    }
+}
+
+fn write_container<F: FnMut(Progress) + ?Sized>(
+    source: &Path,
+    format: &DetectedFormat,
+    output: &mut File,
+    with_footer: bool,
+    file_bytes: u64,
+    cancel: &AtomicBool,
+    progress: &mut F,
+) -> Result<(), Error> {
+    let mut disk = open_container(source, format)?;
+    write_decoded(
+        &mut *disk,
+        output,
+        with_footer,
+        file_bytes,
+        cancel,
+        progress,
+    )
+}
+
+fn open_container(path: &Path, format: &DetectedFormat) -> Result<Box<dyn VirtualDisk>, Error> {
+    match format {
+        DetectedFormat::Qcow2 { .. } => Ok(Box::new(qcow2::open(path)?)),
+        DetectedFormat::SparseVmdk { .. } | DetectedFormat::VmdkDescriptor { .. } => {
+            Ok(Box::new(vmdk::open(path)?))
+        }
+        DetectedFormat::Vdi { .. } => Ok(Box::new(vdi::open(path)?)),
+        DetectedFormat::Vhdx { .. } => Ok(Box::new(vhdx::open(path)?)),
+        _ => Err(Error::invalid(
+            "That conversion does not decode a virtual disk.",
         )),
     }
 }

@@ -18,7 +18,7 @@ The data partition may be NTFS, exFAT, or FAT32. The tool shows which filesystem
 
 Write protection is not a property of the file. On these enclosures it is **Mode Setting → key 5**. There is no read-only toggle in the tool.
 
-Each folder can hold 32 items. Images are limited to 2040 GiB, the fixed-VHD ceiling. This tool does not create or convert ISO or other optical images.
+Each folder can hold 32 items. Images are limited to 2040 GiB, the fixed-VHD ceiling. The tool does not create blank ISO images. Convert can copy an existing ISO 9660 or UDF disc into a disk image; iODD already mounts `.iso` directly as an optical disc.
 
 ### Legacy 2531 and 2541
 
@@ -54,14 +54,19 @@ The file is preallocated to its full size (Windows `SetFileInformationByHandle(F
 
 ## Convert
 
-Load a file with the picker or paste a path. The destination folder starts as the source file's folder and can be changed to any other folder. Rename and structural conversions write the new file there and leave the original in place. A same-folder rename still changes the extension in place.
+Load a file with the picker or paste a path. The destination folder starts as the source file's folder. Type or paste another folder, or use Browse. On Linux, Browse opens a Zenity or KDialog folder window when the XDG portal is not available, and tells you to type a path if no picker can be opened. A folder you set stays put when the source path changes. Rename and structural conversions write the new file there and leave the original in place. A same-folder rename still changes the extension in place.
 
-Detection reads the contents:
+Detection reads the contents, not the extension:
 
 - VHD footer at the last 512 bytes, and a legacy 511-byte footer, including the checksum and disk type (2 fixed, 3 dynamic with a `cxsparse` header, 4 differencing).
-- `vhdxfile`, sparse VMDK `KDMV`, and a VMDK text descriptor.
+- QCOW2 `QFI\xfb` v2 and v3, including the virtual `size`, version, and the filesystem in the first decoded sectors.
+- VHDX `vhdxfile`: header, region table, metadata, and BAT.
+- Sparse VMDK `KDMV` (monolithic sparse and stream-optimized) and a VMDK text descriptor with one flat or sparse extent. A fixed VHD renamed to `.vmdk` is still a VHD.
+- VirtualBox VDI (`<<< Oracle VM VirtualBox Disk Image >>>`, signature `0xbeda107f`), dynamic and fixed.
+- ISO 9660 `CD001` and UDF `BEA01` / `NSR02` / `NSR03`, including the volume label. A hybrid image also reports the PC partition table.
 - Standard floppy sizes (160K, 180K, 320K, 360K, 720K, 1.2M, 1.44M, 2.88M, DMF) when the image is all zeros or has a BIOS parameter block.
-- Sector 0 of the payload: MBR, GPT, NTFS, exFAT, FAT12/16/32, or blank.
+- A 512-byte-aligned raw image, including `.img` and `.dsk`.
+- Sector 0 of the decoded payload: MBR, GPT, NTFS, exFAT, FAT12/16/32, or blank.
 
 The summary shows format, virtual size, contents, iODD role, and fragment count. Only viable actions are listed.
 
@@ -75,12 +80,14 @@ A different destination folder copies the bytes and leaves the source file in pl
 
 **New contiguous file, original kept**
 
-- 512-byte-aligned raw image, not a floppy, at most 2040 GiB → fixed `.vhd` or `.rmd`
+- 512-byte-aligned raw image, including `.img`, not a floppy, at most 2040 GiB → fixed `.vhd` or `.rmd`
 - Fixed `.vhd` / `.rmd` → raw `.dsk` without the footer
 - Dynamic `.vhd` → fixed `.vhd` or `.rmd` (block bitmaps expanded, unused blocks written as zeros)
+- QCOW2, sparse or single-extent VMDK, dynamic or fixed VDI, and fixed or dynamic VHDX → fixed `.vhd`, `.rmd`, or raw `.dsk`. The output is sized to the virtual disk, plus a 512-byte `conectix` footer for `.vhd` and `.rmd`. Unallocated clusters become zeros. The source file is not modified.
+- ISO 9660 or UDF → `.vhd`, `.rmd`, or `.dsk` by copying the disc sectors. This does not extract files.
 - A fragmented iODD image → rewrite contiguous
 
-When nothing applies, the screen says why: already an iODD `.ima` with no other label, not 512-byte aligned, bad VHD checksum, sparse VMDK, differencing image without its parent, VHDX (including 4K-sector images), or a disk over 2040 GiB that can only be a `.dsk`.
+When a container cannot be decoded, the screen names the format and says why. That includes encrypted QCOW2, a QCOW2 backing file or external data file, extended L2 entries, a differencing VHD, VDI, or VMDK without its parent, split VMDK extents, legacy COWD, a VHDX parent or unreplayed log, and a truncated header. Those files are never copied as if the container bytes were the disk.
 
 ## Defragmentation
 
@@ -100,7 +107,7 @@ The Create and Convert tabs can clear a contiguous free run before writing. Both
 ## Architecture
 
 ```
-src/core/        size parser, VHD footer, detection, create, convert, free-space planner
+src/core/        size parser, VHD footer, QCOW2/VMDK/VDI/VHDX/ISO readers, detection, create, convert
 src/platform/    preallocate, volume info, extent counts, contiguous clear, defrag
 src/app.rs       Slint callbacks and the worker thread
 ui/*.slint       layout, Fluent style, light and dark palette
