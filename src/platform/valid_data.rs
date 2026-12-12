@@ -58,7 +58,7 @@ fn enable_manage_volume() -> io::Result<()> {
             let _ = CloseHandle(token);
             return Err(err);
         }
-        let mut privileges = TOKEN_PRIVILEGES {
+        let privileges = TOKEN_PRIVILEGES {
             PrivilegeCount: 1,
             Privileges: [LUID_AND_ATTRIBUTES {
                 Luid: luid,
@@ -69,7 +69,7 @@ fn enable_manage_volume() -> io::Result<()> {
         let adjusted = AdjustTokenPrivileges(
             token,
             0,
-            &mut privileges,
+            &privileges,
             0,
             std::ptr::null_mut(),
             std::ptr::null_mut(),

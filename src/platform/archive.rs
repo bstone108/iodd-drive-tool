@@ -26,11 +26,20 @@ pub fn extract_zip(archive: &Path, dest_dir: &Path) -> io::Result<()> {
             fs::create_dir_all(parent)?;
         }
         extract_entry(&mut file, &entry, &out)?;
-        #[cfg(unix)]
-        if entry.mode != 0 {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&out, fs::Permissions::from_mode(entry.mode & 0o777))?;
-        }
+        apply_mode(&out, entry.mode)?;
+    }
+    Ok(())
+}
+
+fn apply_mode(path: &Path, mode: u32) -> io::Result<()> {
+    #[cfg(unix)]
+    if mode != 0 {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(mode & 0o777))?;
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (path, mode);
     }
     Ok(())
 }

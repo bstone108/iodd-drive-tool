@@ -379,13 +379,13 @@ fn open_command(url: &str) -> Command {
     {
         let mut command = Command::new("cmd.exe");
         command.args(["/C", "start", "", url]);
-        return command;
+        command
     }
     #[cfg(target_os = "macos")]
     {
         let mut command = Command::new("open");
         command.arg(url);
-        return command;
+        command
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
