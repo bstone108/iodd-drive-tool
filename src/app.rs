@@ -6,16 +6,22 @@ slint::include_modules!();
 use crate::core::convert::{
     execute_conversion, plan_conversion, ConvertOp, ConvertRequest, PlannedOp,
 };
-use crate::core::create::{create_blank_image, CreateRequest};
+use crate::core::create::{
+    create_blank_image, create_blank_image_fast, fast_create_choice, is_ntfs, CreateRequest,
+};
 use crate::core::detect::inspect_file;
 use crate::core::error::Error;
 use crate::core::names::normalize_stem;
 use crate::core::progress::Progress;
 use crate::core::size::{format_bytes, format_bytes_short};
+use crate::core::updater::{
+    compare_versions, fetch_latest, should_auto_update, VersionRelation, LATEST_RELEASE_PAGE,
+};
 use crate::core::validate::{validate_create, CreateForm, ImageKind};
 use crate::platform::{
-    clear_contiguous_space, elevation, extent_report, make_contiguous, relaunch_elevated,
-    volume_facts, ClearStatus, Elevation,
+    clear_contiguous_space, elevation, extent_report, make_contiguous, open_url, relaunch_elevated,
+    relaunch_elevated_with_args, stage_release, volume_facts, ClearStatus, Elevation, StageOutcome,
+    StagedUpdate,
 };
 use slint::{ComponentHandle, ModelRc, VecModel, Weak};
 use std::cell::{Cell, RefCell};
@@ -37,9 +43,21 @@ struct Session {
     cancel: RefCell<Arc<AtomicBool>>,
     pending: RefCell<Pending>,
     skip_clear: Cell<bool>,
+    fast_ntfs: Cell<bool>,
+    last_source: RefCell<String>,
+    update: Arc<Mutex<UpdateSlot>>,
+}
+
+struct UpdateSlot {
+    inflight: bool,
+    staged: Option<StagedUpdate>,
+    release_url: String,
 }
 
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
+    let args: Vec<String> = std::env::args().collect();
+    let auto = crate::cli::parse_auto_create(&args)?;
+
     slint::BackendSelector::new()
         .backend_name("winit".into())
         .renderer_name("software".into())
@@ -53,10 +71,53 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         cancel: RefCell::new(Arc::new(AtomicBool::new(false))),
         pending: RefCell::new(Pending::None),
         skip_clear: Cell::new(false),
+        fast_ntfs: Cell::new(false),
+        last_source: RefCell::new(String::new()),
+        update: Arc::new(Mutex::new(UpdateSlot {
+            inflight: false,
+            staged: None,
+            release_url: String::new(),
+        })),
     });
     wire(&ui, &session);
-    refresh_create(&ui);
+    let launch_create = auto.is_some();
+    if let Some(auto) = auto {
+        apply_auto_create(&ui, &auto);
+    } else {
+        refresh_create(&ui);
+    }
+
+    let update_timer = slint::Timer::default();
+    {
+        let weak = ui.as_weak();
+        let session = session.clone();
+        update_timer.start(
+            slint::TimerMode::SingleShot,
+            std::time::Duration::from_millis(700),
+            move || {
+                if let Some(ui) = weak.upgrade() {
+                    begin_update_check(&ui, &session, false);
+                }
+            },
+        );
+    }
+    let auto_timer = slint::Timer::default();
+    if launch_create {
+        let weak = ui.as_weak();
+        let session = session.clone();
+        auto_timer.start(
+            slint::TimerMode::SingleShot,
+            std::time::Duration::from_millis(80),
+            move || {
+                let Some(ui) = weak.upgrade() else { return };
+                session.fast_ntfs.set(use_fast_ntfs(&ui));
+                begin_create(&ui, &session, false);
+            },
+        );
+    }
     ui.run()?;
+    drop(update_timer);
+    drop(auto_timer);
     Ok(())
 }
 
@@ -119,6 +180,10 @@ fn wire(ui: &AppWindow, session: &Rc<Session>) {
         ui.on_create_clicked(move || {
             let Some(ui) = weak.upgrade() else { return };
             session.skip_clear.set(false);
+            if request_fast_elevation(&ui) {
+                return;
+            }
+            session.fast_ntfs.set(use_fast_ntfs(&ui));
             begin_create(&ui, &session, false);
         });
     }
@@ -214,6 +279,74 @@ fn wire(ui: &AppWindow, session: &Rc<Session>) {
         ui.on_dismiss_about(move || {
             if let Some(ui) = weak.upgrade() {
                 ui.set_show_about(false);
+            }
+        });
+    }
+    {
+        let weak = weak.clone();
+        ui.on_fast_create_toggled(move || {
+            if let Some(ui) = weak.upgrade() {
+                dismiss_clear_warning(&ui);
+            }
+        });
+    }
+    {
+        let weak = weak.clone();
+        let session = session.clone();
+        ui.on_check_updates(move || {
+            if let Some(ui) = weak.upgrade() {
+                begin_update_check(&ui, &session, true);
+            }
+        });
+    }
+    {
+        let weak = weak.clone();
+        let session = session.clone();
+        ui.on_relaunch_update(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let staged = session
+                .update
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .staged
+                .clone();
+            let Some(staged) = staged else { return };
+            match staged.relaunch() {
+                Ok(()) => {
+                    let _ = ui.hide();
+                    let _ = slint::quit_event_loop();
+                }
+                Err(err) => ui.set_update_status(err.to_string().into()),
+            }
+        });
+    }
+    {
+        let weak = weak.clone();
+        ui.on_dismiss_update(move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.set_update_banner(false);
+            }
+        });
+    }
+    {
+        let weak = weak.clone();
+        let session = session.clone();
+        ui.on_open_update_page(move || {
+            let url = session
+                .update
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .release_url
+                .clone();
+            let url = if url.is_empty() {
+                LATEST_RELEASE_PAGE.to_string()
+            } else {
+                url
+            };
+            if let Err(err) = open_url(&url) {
+                if let Some(ui) = weak.upgrade() {
+                    ui.set_update_status(err.to_string().into());
+                }
             }
         });
     }
@@ -327,6 +460,7 @@ fn refresh_create(ui: &AppWindow) {
     ui.set_extension_suffix(format!(".{}", validation.extension).into());
     ui.set_validation_message(validation.message.into());
     ui.set_create_enabled(validation.ok);
+    apply_fast_checkbox(ui);
 }
 
 fn display_fs(name: &str) -> &str {
@@ -394,6 +528,7 @@ fn begin_create(ui: &AppWindow, session: &Rc<Session>, overwrite: bool) {
     let cancel = Arc::new(AtomicBool::new(false));
     *session.cancel.borrow_mut() = cancel.clone();
     let output = session.output.clone();
+    let fast = session.fast_ntfs.get();
     mark_busy(ui);
     spawn(weak, cancel, move |cancel, progress| {
         if clear_first {
@@ -407,7 +542,11 @@ fn begin_create(ui: &AppWindow, session: &Rc<Session>, overwrite: bool) {
                 }
             }
         }
-        let outcome = create_blank_image(&request, cancel, progress)?;
+        let outcome = if fast {
+            create_blank_image_fast(&request, cancel, progress)?
+        } else {
+            create_blank_image(&request, cancel, progress)?
+        };
         let message = outcome_message(
             &outcome.path,
             outcome.fragments.as_ref().map(|report| report.summary()),
@@ -440,13 +579,26 @@ fn clear_warning_text(reason: &str) -> String {
 }
 
 fn refresh_convert(ui: &AppWindow, session: &Rc<Session>) {
-    let path = PathBuf::from(ui.get_source_path().to_string());
+    let source_text = ui.get_source_path().to_string();
+    let path = PathBuf::from(&source_text);
     ui.set_result_text("".into());
     ui.set_show_defrag(false);
     ui.set_show_elevate(false);
-    if ui.get_source_path().is_empty() {
+    if source_text.is_empty() {
+        *session.last_source.borrow_mut() = String::new();
         clear_convert(ui, session);
         return;
+    }
+    if session.last_source.borrow().as_str() != source_text {
+        *session.last_source.borrow_mut() = source_text;
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                ui.set_output_folder(parent.to_string_lossy().to_string().into());
+            }
+        }
+        if let Some(stem) = path.file_stem() {
+            ui.set_output_stem(stem.to_string_lossy().to_string().into());
+        }
     }
     let inspection = match inspect_file(&path) {
         Ok(inspection) => inspection,
@@ -495,20 +647,18 @@ fn refresh_convert(ui: &AppWindow, session: &Rc<Session>) {
         return;
     }
     ui.set_selected_option(0);
-    if ui.get_output_stem().is_empty() || ui.get_output_folder().is_empty() {
+    if ui.get_output_stem().is_empty() {
         ui.set_output_stem(
             path.file_stem()
                 .map(|stem| stem.to_string_lossy().into_owned())
                 .unwrap_or_default()
                 .into(),
         );
-        ui.set_output_folder(
-            path.parent()
-                .unwrap_or_else(|| Path::new("."))
-                .to_string_lossy()
-                .to_string()
-                .into(),
-        );
+    }
+    if ui.get_output_folder().is_empty() {
+        if let Some(parent) = path.parent() {
+            ui.set_output_folder(parent.to_string_lossy().to_string().into());
+        }
     }
     apply_selection(ui, session);
 }
@@ -558,7 +708,10 @@ fn begin_convert(ui: &AppWindow, session: &Rc<Session>, overwrite: bool) {
     let current_ext = crate::core::names::extension_of(&source);
     let extension = plan.op.extension(&current_ext).to_string();
     let destination = output_dir.join(format!("{stem}.{extension}"));
-    if plan.op.copies_data() && destination == source {
+    if plan.op.copies_data()
+        && destination == source
+        && !matches!(plan.op, ConvertOp::RewriteContiguous)
+    {
         ui.set_blocked_reason(
             "Choose a different file name. Structural conversion does not overwrite the original."
                 .into(),
@@ -739,5 +892,216 @@ fn outcome_message(path: &Path, fragments: Option<String>, error: Option<&str>) 
         (Some(summary), _) => format!("{}\n{summary}", path.display()),
         (None, Some(error)) => format!("{}\nFragment check unavailable: {error}", path.display()),
         (None, None) => path.display().to_string(),
+    }
+}
+
+fn apply_auto_create(ui: &AppWindow, auto: &crate::cli::AutoCreate) {
+    let index = match auto.kind {
+        ImageKind::Hard => 1,
+        ImageKind::Floppy => 2,
+        ImageKind::Flash => 0,
+    };
+    ui.set_image_kind(index);
+    if auto.kind == ImageKind::Floppy {
+        ui.set_size_locked(true);
+        ui.set_size_text("1.44 MB".into());
+    } else {
+        ui.set_size_locked(false);
+        ui.set_size_text(auto.size_text.clone().into());
+    }
+    ui.set_folder(auto.directory.display().to_string().into());
+    ui.set_file_stem(auto.stem.clone().into());
+    ui.set_clear_space(auto.clear_space);
+    refresh_create(ui);
+}
+
+fn current_filesystem(ui: &AppWindow) -> String {
+    let folder = ui.get_folder().to_string();
+    if folder.is_empty() {
+        return String::new();
+    }
+    let directory = PathBuf::from(&folder);
+    let kind = ImageKind::from_index(ui.get_image_kind());
+    let stem = normalize_stem(ui.get_file_stem().as_str());
+    let destination = directory.join(format!("{stem}.{}", kind.extension()));
+    volume_facts(&directory, &destination)
+        .map(|facts| facts.filesystem)
+        .unwrap_or_default()
+}
+
+fn apply_fast_checkbox(ui: &AppWindow) {
+    let choice = fast_create_choice(
+        cfg!(windows),
+        &current_filesystem(ui),
+        elevation() == Elevation::Elevated,
+    );
+    ui.set_fast_create_enabled(choice.enabled);
+    if !choice.enabled {
+        ui.set_fast_create(choice.checked);
+    }
+}
+
+fn use_fast_ntfs(ui: &AppWindow) -> bool {
+    cfg!(windows) && elevation() == Elevation::Elevated && is_ntfs(&current_filesystem(ui))
+}
+
+/// Ask Windows to relaunch elevated with the current form. Returns true when
+/// that succeeded and this process is exiting. A declined UAC prompt returns
+/// false so the caller can zero-fill in this window.
+fn request_fast_elevation(ui: &AppWindow) -> bool {
+    if !cfg!(windows) || elevation() == Elevation::Elevated || !ui.get_fast_create() {
+        return false;
+    }
+    if !is_ntfs(&current_filesystem(ui)) {
+        return false;
+    }
+    let pending = crate::cli::AutoCreate {
+        kind: ImageKind::from_index(ui.get_image_kind()),
+        size_text: ui.get_size_text().to_string(),
+        directory: PathBuf::from(ui.get_folder().to_string()),
+        stem: ui.get_file_stem().to_string(),
+        clear_space: ui.get_clear_space(),
+    };
+    match relaunch_elevated_with_args(&crate::cli::auto_create_args(&pending)) {
+        Ok(()) => {
+            let _ = ui.hide();
+            let _ = slint::quit_event_loop();
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+enum CheckFinished {
+    Quiet,
+    Status(String),
+    Ready(StagedUpdate),
+    Manual {
+        version_tag: String,
+        url: String,
+        reason: String,
+    },
+}
+
+fn begin_update_check(ui: &AppWindow, session: &Rc<Session>, manual: bool) {
+    if !manual && !should_auto_update(crate::version()) {
+        return;
+    }
+    {
+        let mut slot = session.update.lock().unwrap_or_else(|err| err.into_inner());
+        if slot.inflight {
+            return;
+        }
+        slot.inflight = true;
+    }
+    ui.set_update_busy(true);
+    ui.set_update_status("Checking…".into());
+    let weak = ui.as_weak();
+    let update = session.update.clone();
+    std::thread::Builder::new()
+        .name("iodd-update".to_string())
+        .spawn(move || {
+            let finished = run_update_check(manual, &weak);
+            let _ = slint::invoke_from_event_loop(move || {
+                let mut slot = update.lock().unwrap_or_else(|err| err.into_inner());
+                slot.inflight = false;
+                let Some(ui) = weak.upgrade() else { return };
+                ui.set_update_busy(false);
+                apply_update_result(&ui, &mut slot, finished, manual);
+            });
+        })
+        .ok();
+}
+
+fn run_update_check(manual: bool, weak: &slint::Weak<AppWindow>) -> CheckFinished {
+    let version = crate::version();
+    let release = match fetch_latest(version) {
+        Ok(release) => release,
+        Err(err) => {
+            if manual || matches!(err, crate::core::updater::UpdateError::Checksum) {
+                return CheckFinished::Status(err.to_string());
+            }
+            return CheckFinished::Quiet;
+        }
+    };
+    match compare_versions(version, release.version) {
+        VersionRelation::NotARelease => {
+            CheckFinished::Status(format!("Latest release: {}", release.version.tag()))
+        }
+        VersionRelation::Same | VersionRelation::CurrentIsNewer => {
+            CheckFinished::Status("Up to date".into())
+        }
+        VersionRelation::UpdateAvailable => {
+            let weak = weak.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = weak.upgrade() {
+                    ui.set_update_status("Downloading…".into());
+                }
+            });
+            match stage_release(version, &release) {
+                Ok(StageOutcome::Ready(staged)) => CheckFinished::Ready(staged),
+                Ok(StageOutcome::Manual {
+                    version_tag,
+                    url,
+                    reason,
+                }) => CheckFinished::Manual {
+                    version_tag,
+                    url,
+                    reason,
+                },
+                Err(err) => {
+                    if manual || matches!(err, crate::core::updater::UpdateError::Checksum) {
+                        CheckFinished::Status(err.to_string())
+                    } else {
+                        CheckFinished::Quiet
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn apply_update_result(
+    ui: &AppWindow,
+    slot: &mut UpdateSlot,
+    finished: CheckFinished,
+    manual: bool,
+) {
+    match finished {
+        CheckFinished::Quiet => {
+            let status = ui.get_update_status().to_string();
+            if status == "Checking…" || status == "Downloading…" {
+                ui.set_update_status("".into());
+            }
+        }
+        CheckFinished::Status(text) => {
+            ui.set_update_status(text.into());
+            ui.set_update_ready(false);
+            ui.set_update_banner(false);
+        }
+        CheckFinished::Ready(staged) => {
+            let banner = format!("Update {} ready", staged.version_tag);
+            slot.release_url.clone_from(&staged.html_url);
+            slot.staged = Some(staged);
+            ui.set_update_banner_text(banner.into());
+            ui.set_update_status("Update ready — Relaunch".into());
+            ui.set_update_ready(true);
+            ui.set_update_banner(true);
+        }
+        CheckFinished::Manual {
+            version_tag,
+            url,
+            reason,
+        } => {
+            slot.release_url.clone_from(&url);
+            slot.staged = None;
+            ui.set_update_banner_text(format!("Update {version_tag} available").into());
+            ui.set_update_status(reason.into());
+            ui.set_update_ready(false);
+            ui.set_update_banner(true);
+            if manual {
+                let _ = open_url(&url);
+            }
+        }
     }
 }

@@ -17,7 +17,7 @@ export struct ConvertOption {
 
 export component ConvertTab inherits VerticalLayout {
     alignment: start;
-    spacing: 16px;
+    spacing: 6px;
     vertical-stretch: 0;
 
     in-out property <bool> busy;
@@ -58,11 +58,11 @@ export component ConvertTab inherits VerticalLayout {
     HorizontalLayout {
         spacing: 8px;
         width: 100%;
-        height: 36px;
+        height: 30px;
         vertical-stretch: 0;
         LineEdit {
             horizontal-stretch: 1;
-            height: 36px;
+            height: 30px;
                     vertical-stretch: 0;
             text <=> root.source-path;
             enabled: !root.busy;
@@ -73,9 +73,8 @@ export component ConvertTab inherits VerticalLayout {
         }
         Button {
             text: "Browse";
-            width: 96px;
-            height: 36px;
-                    vertical-stretch: 0;
+            height: 30px;
+            vertical-stretch: 0;
             enabled: !root.busy;
             clicked => {
                 root.browse-source();
@@ -83,18 +82,46 @@ export component ConvertTab inherits VerticalLayout {
         }
     }
 
+    FieldLabel {
+        text: "Destination folder";
+    }
+    HorizontalLayout {
+        spacing: 6px;
+        width: 100%;
+        height: 30px;
+        vertical-stretch: 0;
+        LineEdit {
+            horizontal-stretch: 1;
+            height: 30px;
+            vertical-stretch: 0;
+            font-size: 13px;
+            text <=> root.output-folder;
+            read-only: true;
+            placeholder-text: "Same folder as the source";
+        }
+        Button {
+            text: "Browse";
+            height: 30px;
+            vertical-stretch: 0;
+            enabled: !root.busy;
+            clicked => {
+                root.browse-output();
+            }
+        }
+    }
+
     if root.summary-visible: Rectangle {
         vertical-stretch: 0;
         background: Theme.card;
-        border-radius: 12px;
+        border-radius: 8px;
         border-width: 1px;
         border-color: Theme.line;
-        drop-shadow-blur: 16px;
-        drop-shadow-color: #00000014;
-        drop-shadow-offset-y: 3px;
+        drop-shadow-blur: 8px;
+        drop-shadow-color: #00000010;
+        drop-shadow-offset-y: 1px;
         VerticalLayout {
-            padding: 16px;
-            spacing: 8px;
+            padding: 10px;
+            spacing: 4px;
             alignment: start;
             Text {
                 text: "Detected image";
@@ -129,8 +156,8 @@ export component ConvertTab inherits VerticalLayout {
         background: Theme.warn-bg;
         border-radius: 8px;
         VerticalLayout {
-            padding: 12px;
-            spacing: 4px;
+            padding: 8px;
+            spacing: 2px;
             alignment: start;
             Text {
                 text: "No conversion available";
@@ -163,21 +190,22 @@ export component ConvertTab inherits VerticalLayout {
     }
 
     if root.output-visible: VerticalLayout {
-        spacing: 8px;
+        spacing: 4px;
         alignment: start;
         vertical-stretch: 0;
         FieldLabel {
-            text: "Output";
+            text: "File name";
         }
         HorizontalLayout {
-            spacing: 8px;
+            spacing: 6px;
             width: 100%;
-            height: 36px;
-                    vertical-stretch: 0;
+            height: 30px;
+            vertical-stretch: 0;
             LineEdit {
                 horizontal-stretch: 1;
-                height: 36px;
-                                vertical-stretch: 0;
+                height: 30px;
+                vertical-stretch: 0;
+                font-size: 13px;
                 text <=> root.output-stem;
                 enabled: !root.busy;
                 edited(value) => {
@@ -186,29 +214,6 @@ export component ConvertTab inherits VerticalLayout {
             }
             SuffixBadge {
                 text: root.output-extension;
-            }
-        }
-        HorizontalLayout {
-            spacing: 8px;
-            width: 100%;
-            height: 36px;
-                    vertical-stretch: 0;
-            LineEdit {
-                horizontal-stretch: 1;
-                height: 36px;
-                                vertical-stretch: 0;
-                text <=> root.output-folder;
-                read-only: true;
-            }
-            Button {
-                text: "Browse";
-                width: 96px;
-                height: 36px;
-                                vertical-stretch: 0;
-                enabled: !root.busy;
-                clicked => {
-                    root.browse-output();
-                }
             }
         }
     }
@@ -234,7 +239,7 @@ export component ConvertTab inherits VerticalLayout {
     }
 
     HorizontalLayout {
-        height: 36px;
+        height: 30px;
         vertical-stretch: 0;
         alignment: end;
         ActionButton {

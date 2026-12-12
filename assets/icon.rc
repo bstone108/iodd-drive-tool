@@ -1,0 +1,2 @@
+// Windows Explorer, taskbar, and shortcut icon. Compiled into the exe by build.rs.
+1 ICON "icon.ico"

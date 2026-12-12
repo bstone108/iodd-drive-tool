@@ -11,7 +11,7 @@ import {
 
 export component CreateTab inherits VerticalLayout {
     alignment: start;
-    spacing: 16px;
+    spacing: 4px;
     vertical-stretch: 0;
 
     in-out property <int> image-kind;
@@ -33,12 +33,15 @@ export component CreateTab inherits VerticalLayout {
     in-out property <bool> clear-space: true;
     in-out property <string> clear-warning;
     in-out property <bool> show-clear-elevate;
+    in-out property <bool> fast-create: false;
+    in-out property <bool> fast-create-enabled: false;
 
     callback kind-selected(int);
     callback size-edited(string);
     callback browse-folder();
     callback name-edited(string);
     callback clear-space-toggled();
+    callback fast-create-toggled();
     callback create-clicked();
     callback create-anyway-clicked();
     callback dismiss-clear-warning();
@@ -47,8 +50,8 @@ export component CreateTab inherits VerticalLayout {
     callback elevate-clicked();
 
     HorizontalLayout {
-        spacing: 12px;
-        height: 120px;
+        spacing: 8px;
+        height: 58px;
         vertical-stretch: 0;
         KindCard {
             title: "Flash drive";
@@ -83,9 +86,10 @@ export component CreateTab inherits VerticalLayout {
         text: "Image size";
     }
     LineEdit {
-        height: 36px;
+        height: 30px;
         vertical-stretch: 0;
         horizontal-stretch: 1;
+        font-size: 13px;
         text <=> root.size-text;
         enabled: !root.size-locked && !root.busy;
         read-only: root.size-locked;
@@ -97,13 +101,13 @@ export component CreateTab inherits VerticalLayout {
     Text {
         text: root.byte-label;
         color: Theme.muted;
-        font-size: 12px;
+        font-size: 11px;
         vertical-stretch: 0;
     }
     Text {
         text: "Set read-only on the iODD: Mode Setting → key 5";
         color: Theme.muted;
-        font-size: 12px;
+        font-size: 11px;
         wrap: word-wrap;
         vertical-stretch: 0;
     }
@@ -112,21 +116,22 @@ export component CreateTab inherits VerticalLayout {
         text: "Save location";
     }
     HorizontalLayout {
-        spacing: 8px;
-        height: 36px;
+        spacing: 6px;
+        height: 30px;
         vertical-stretch: 0;
         LineEdit {
             horizontal-stretch: 1;
-            height: 36px;
-                    vertical-stretch: 0;
+            height: 30px;
+            vertical-stretch: 0;
+            font-size: 13px;
             text <=> root.folder;
             read-only: true;
             placeholder-text: "Choose a folder";
         }
         Button {
             text: "Browse";
-            height: 36px;
-                    enabled: !root.busy;
+            height: 30px;
+            enabled: !root.busy;
             clicked => {
                 root.browse-folder();
             }
@@ -135,7 +140,7 @@ export component CreateTab inherits VerticalLayout {
     Text {
         text: root.volume-label;
         color: Theme.muted;
-        font-size: 12px;
+        font-size: 11px;
         wrap: word-wrap;
         vertical-stretch: 0;
     }
@@ -144,14 +149,15 @@ export component CreateTab inherits VerticalLayout {
         text: "File name";
     }
     HorizontalLayout {
-        spacing: 8px;
+        spacing: 6px;
         width: 100%;
-        height: 36px;
+        height: 30px;
         vertical-stretch: 0;
         LineEdit {
             horizontal-stretch: 1;
-            height: 36px;
-                    vertical-stretch: 0;
+            height: 30px;
+            vertical-stretch: 0;
+            font-size: 13px;
             text <=> root.file-stem;
             enabled: !root.busy;
             edited(value) => {
@@ -163,26 +169,41 @@ export component CreateTab inherits VerticalLayout {
         }
     }
 
-    CheckBox {
-        text: "Clear contiguous space before creating";
-        checked <=> root.clear-space;
-        enabled: !root.busy;
+    HorizontalLayout {
+        spacing: 12px;
         vertical-stretch: 0;
-        toggled => {
-            root.clear-space-toggled();
+        alignment: start;
+        CheckBox {
+            text: "Clear contiguous space before creating";
+            font-size: 12px;
+            checked <=> root.clear-space;
+            enabled: !root.busy;
+            toggled => {
+                root.clear-space-toggled();
+            }
+        }
+        CheckBox {
+            text: "Run as admin? (faster image creation)";
+            font-size: 12px;
+            checked <=> root.fast-create;
+            enabled: root.fast-create-enabled && !root.busy;
+            toggled => {
+                root.fast-create-toggled();
+            }
         }
     }
 
     if root.validation-message != "": Rectangle {
         vertical-stretch: 0;
         background: Theme.warn-bg;
-        border-radius: 8px;
+        border-radius: 6px;
         VerticalLayout {
-            padding: 10px;
+            padding: 6px;
             alignment: start;
             Text {
                 text: root.validation-message;
                 color: Theme.warn-ink;
+                font-size: 12px;
                 wrap: word-wrap;
             }
         }
@@ -191,27 +212,27 @@ export component CreateTab inherits VerticalLayout {
     if root.clear-warning != "": Rectangle {
         vertical-stretch: 0;
         background: Theme.warn-bg;
-        border-radius: 8px;
+        border-radius: 6px;
         VerticalLayout {
-            padding: 10px;
-            spacing: 8px;
+            padding: 6px;
+            spacing: 4px;
             alignment: start;
             Text {
                 text: root.clear-warning;
                 color: Theme.warn-ink;
-                font-size: 13px;
+                font-size: 12px;
                 wrap: word-wrap;
                 vertical-stretch: 0;
             }
             HorizontalLayout {
-                spacing: 8px;
-                height: 36px;
+                spacing: 6px;
+                height: 28px;
                 vertical-stretch: 0;
                 alignment: start;
                 Button {
                     text: "Create anyway";
                     primary: true;
-                    height: 36px;
+                    height: 28px;
                     enabled: !root.busy;
                     clicked => {
                         root.create-anyway-clicked();
@@ -219,7 +240,7 @@ export component CreateTab inherits VerticalLayout {
                 }
                 Button {
                     text: "Cancel";
-                    height: 36px;
+                    height: 28px;
                     enabled: !root.busy;
                     clicked => {
                         root.dismiss-clear-warning();
@@ -227,12 +248,12 @@ export component CreateTab inherits VerticalLayout {
                 }
             }
             if root.show-clear-elevate: HorizontalLayout {
-                height: 36px;
+                height: 28px;
                 vertical-stretch: 0;
                 alignment: start;
                 Button {
                     text: "Restart as Administrator";
-                    height: 36px;
+                    height: 28px;
                     enabled: !root.busy;
                     clicked => {
                         root.elevate-clicked();
@@ -263,7 +284,7 @@ export component CreateTab inherits VerticalLayout {
     }
 
     HorizontalLayout {
-        height: 36px;
+        height: 30px;
         vertical-stretch: 0;
         alignment: end;
         ActionButton {

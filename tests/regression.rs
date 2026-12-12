@@ -5,12 +5,20 @@
 //! the corrected behavior. Leave the test in place after the fix; it is the
 //! lock. Command-line reproductions belong in `scripts/run-test-harness.py`.
 
-use iodd_drive_tool::core::create::{create_blank_image, CreateRequest};
+use iodd_drive_tool::core::convert::{execute_conversion, ConvertOp, ConvertRequest};
+use iodd_drive_tool::core::create::{
+    create_blank_image, create_blank_image_fast, fast_create_choice, fast_zero_ranges, ByteRange,
+    CreateRequest, FastCreateChoice, FAST_HEAD_BYTES, FAST_TAIL_BYTES,
+};
 use iodd_drive_tool::core::error::Error;
 use iodd_drive_tool::core::limits::{FAT_MAX_FILE_BYTES, FLOPPY_144_BYTES, MIB};
 use iodd_drive_tool::core::planner::{
     check_placement, is_image_file_name, plan_contiguous_space, plan_defragment, ClearPlan,
     ClusterBitmap, FileExtent, VolumeFile,
+};
+use iodd_drive_tool::core::updater::{
+    compare_versions, expected_sha256, parse_release_version, sha256_hex, should_auto_update,
+    verify_sha256_file, Target, UpdateError, VersionRelation,
 };
 use iodd_drive_tool::core::validate::{validate_create, CreateForm, ImageKind, VolumeFacts};
 #[cfg(not(windows))]
@@ -245,6 +253,166 @@ fn regression_planner_defrag_never_splits_another_image() {
         ClearPlan::UnableToClear { reason, .. } => assert!(reason.contains("image"), "{reason}"),
         ClearPlan::Ready { moves, .. } => panic!("other image would be split: {moves:?}"),
     }
+}
+
+#[test]
+fn regression_convert_to_another_folder_keeps_the_source() {
+    let source_dir = tempfile::tempdir().unwrap();
+    let dest_dir = tempfile::tempdir().unwrap();
+    let created = create_blank_image(
+        &CreateRequest {
+            kind: ImageKind::Hard,
+            virtual_bytes: MIB,
+            directory: source_dir.path().to_path_buf(),
+            stem: "disk".into(),
+            overwrite: false,
+        },
+        &AtomicBool::new(false),
+        &mut |_| {},
+    )
+    .unwrap();
+    let source_bytes = std::fs::read(&created.path).unwrap();
+
+    let converted = execute_conversion(
+        &ConvertRequest {
+            source: created.path.clone(),
+            op: ConvertOp::WriteRawDsk,
+            output_dir: dest_dir.path().to_path_buf(),
+            output_stem: "disk".into(),
+            overwrite: false,
+        },
+        &AtomicBool::new(false),
+        &mut |_| {},
+    )
+    .unwrap();
+    assert!(created.path.exists());
+    assert_eq!(std::fs::read(&created.path).unwrap(), source_bytes);
+    assert_eq!(converted.path, dest_dir.path().join("disk.dsk"));
+    assert!(converted.path.is_file());
+
+    let relabeled = execute_conversion(
+        &ConvertRequest {
+            source: created.path.clone(),
+            op: ConvertOp::Rename {
+                extension: "rmd".into(),
+            },
+            output_dir: dest_dir.path().to_path_buf(),
+            output_stem: "copy".into(),
+            overwrite: false,
+        },
+        &AtomicBool::new(false),
+        &mut |_| {},
+    )
+    .unwrap();
+    assert!(
+        created.path.exists(),
+        "relabel into another folder keeps the source"
+    );
+    assert_eq!(std::fs::read(&created.path).unwrap(), source_bytes);
+    assert_eq!(relabeled.path, dest_dir.path().join("copy.rmd"));
+    assert_eq!(std::fs::read(&relabeled.path).unwrap(), source_bytes);
+}
+
+#[test]
+fn regression_fast_ntfs_checkbox_and_zero_regions() {
+    assert_eq!(
+        fast_create_choice(true, "NTFS", true),
+        FastCreateChoice {
+            checked: true,
+            enabled: false
+        }
+    );
+    assert_eq!(
+        fast_create_choice(true, "NTFS", false),
+        FastCreateChoice {
+            checked: false,
+            enabled: true
+        }
+    );
+    assert_eq!(
+        fast_create_choice(true, "exFAT", true),
+        FastCreateChoice {
+            checked: false,
+            enabled: false
+        }
+    );
+    assert_eq!(
+        fast_create_choice(false, "NTFS", true),
+        FastCreateChoice {
+            checked: false,
+            enabled: false
+        }
+    );
+    let disk = 8 * MIB;
+    let ranges = fast_zero_ranges(disk);
+    assert_eq!(
+        ranges[0],
+        ByteRange {
+            start: 0,
+            len: FAST_HEAD_BYTES
+        }
+    );
+    assert_eq!(
+        ranges[1],
+        ByteRange {
+            start: disk - FAST_TAIL_BYTES,
+            len: FAST_TAIL_BYTES
+        }
+    );
+    assert!(ranges.iter().all(|range| range.start + range.len <= disk));
+
+    let dir = tempfile::tempdir().unwrap();
+    let outcome = create_blank_image_fast(
+        &CreateRequest {
+            kind: ImageKind::Hard,
+            virtual_bytes: MIB,
+            directory: dir.path().to_path_buf(),
+            stem: "fast".into(),
+            overwrite: false,
+        },
+        &AtomicBool::new(false),
+        &mut |_| {},
+    )
+    .unwrap();
+    let bytes = std::fs::read(&outcome.path).unwrap();
+    assert!(bytes[..MIB as usize].iter().all(|byte| *byte == 0));
+    assert_eq!(&bytes[MIB as usize..MIB as usize + 8], b"conectix");
+}
+
+#[test]
+fn regression_updater_version_assets_and_checksum() {
+    let older = parse_release_version("2026.12.11.99").unwrap();
+    let newer = parse_release_version("v2026.12.12.01").unwrap();
+    assert!(older < newer);
+    assert_eq!(
+        compare_versions("2026.12.11.01", newer),
+        VersionRelation::UpdateAvailable
+    );
+    assert_eq!(
+        compare_versions("0.0.0-dev", newer),
+        VersionRelation::NotARelease
+    );
+    assert!(!should_auto_update("0.0.0-dev"));
+    let version = parse_release_version("2026.12.11.03").unwrap();
+    assert_eq!(
+        Target::WindowsX64.asset_name(version),
+        "iodd-drive-tool-2026.12.11.03-windows-x64.exe"
+    );
+    assert_eq!(
+        Target::LinuxArm64.asset_name(version),
+        "iodd-drive-tool-2026.12.11.03-linux-arm64.tar.gz"
+    );
+    let name = Target::MacosArm64.asset_name(version);
+    let hex = "ab".repeat(32);
+    let sums = format!("{hex}  ./{name}\n");
+    assert_eq!(expected_sha256(&sums, &name).as_deref(), Some(hex.as_str()));
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("asset.bin");
+    std::fs::write(&path, b"hello").unwrap();
+    let err = verify_sha256_file(&path, &sha256_hex(b"hellp")).unwrap_err();
+    assert!(matches!(err, UpdateError::Checksum));
+    assert!(!path.exists());
 }
 
 #[cfg(not(windows))]

@@ -5,8 +5,8 @@ export component ActionButton inherits Rectangle {
     in property <string> label;
     in property <bool> enabled: true;
     callback clicked();
-    width: 124px;
-    height: 36px;
+    width: 118px;
+    height: 30px;
     vertical-stretch: 0;
     border-radius: 4px;
     background: root.enabled ? Theme.accent : Theme.disabled-fill;
@@ -14,7 +14,7 @@ export component ActionButton inherits Rectangle {
         text: root.label;
         color: root.enabled ? Theme.accent-ink : Theme.disabled-ink;
         font-weight: 600;
-        font-size: 14px;
+        font-size: 13px;
         horizontal-alignment: center;
         vertical-alignment: center;
     }
@@ -33,14 +33,15 @@ export component TabButton inherits Rectangle {
     in property <string> label;
     in property <bool> active;
     callback clicked;
-    height: 34px;
-    min-width: 96px;
+    height: 28px;
+    min-width: 76px;
     vertical-stretch: 0;
-    border-radius: 8px;
+    border-radius: 6px;
     background: active ? Theme.accent : transparent;
     Text {
         text: root.label;
         color: active ? Theme.accent-ink : Theme.ink;
+        font-size: 13px;
         font-weight: 600;
         horizontal-alignment: center;
         vertical-alignment: center;
@@ -60,36 +61,48 @@ export component KindCard inherits Rectangle {
     in property <bool> selected;
     callback clicked;
     horizontal-stretch: 1;
-    min-height: 108px;
-    max-height: 120px;
+    height: 58px;
     vertical-stretch: 0;
-    border-radius: 12px;
+    border-radius: 8px;
     border-width: selected ? 2px : 1px;
     border-color: selected ? Theme.accent : Theme.line;
     background: selected ? Theme.selected : Theme.card;
-    drop-shadow-blur: 14px;
-    drop-shadow-color: #00000012;
-    drop-shadow-offset-y: 3px;
+    drop-shadow-blur: 8px;
+    drop-shadow-color: #00000010;
+    drop-shadow-offset-y: 1px;
     VerticalLayout {
-        padding: 14px;
-        spacing: 4px;
-        alignment: start;
-        Text {
-            text: root.title;
-            font-weight: 600;
-            color: Theme.ink;
-        }
-        Text {
-            text: root.extension;
-            color: Theme.accent;
-            font-weight: 600;
-            font-size: 12px;
+        padding: 6px;
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 1px;
+        alignment: center;
+        HorizontalLayout {
+            spacing: 4px;
+            vertical-stretch: 0;
+            Text {
+                text: root.title;
+                font-weight: 600;
+                font-size: 13px;
+                color: Theme.ink;
+                vertical-alignment: center;
+            }
+            Rectangle {
+                horizontal-stretch: 1;
+            }
+            Text {
+                text: root.extension;
+                color: Theme.accent;
+                font-weight: 600;
+                font-size: 11px;
+                vertical-alignment: center;
+            }
         }
         Text {
             text: root.detail;
             color: Theme.muted;
-            font-size: 12px;
-            wrap: word-wrap;
+            font-size: 11px;
+            overflow: elide;
+            vertical-stretch: 0;
         }
     }
     TouchArea {
@@ -103,27 +116,28 @@ export component KindCard inherits Rectangle {
 export component FieldLabel inherits Text {
     color: Theme.ink;
     font-weight: 600;
-    font-size: 13px;
+    font-size: 12px;
     vertical-stretch: 0;
 }
 
 export component SummaryRow inherits HorizontalLayout {
     in property <string> label;
     in property <string> value;
-    spacing: 12px;
-    height: 22px;
+    spacing: 8px;
+    height: 18px;
     vertical-stretch: 0;
     Text {
         text: root.label;
         color: Theme.muted;
-        min-width: 110px;
-        font-size: 13px;
+        min-width: 96px;
+        font-size: 12px;
         vertical-alignment: center;
     }
     Text {
         text: root.value;
         color: Theme.ink;
         wrap: word-wrap;
+        font-size: 12px;
         horizontal-stretch: 1;
         vertical-alignment: center;
     }
@@ -135,17 +149,18 @@ export component OptionCard inherits Rectangle {
     in property <bool> selected;
     callback clicked;
     vertical-stretch: 0;
-    border-radius: 10px;
+    border-radius: 8px;
     border-width: selected ? 2px : 1px;
     border-color: selected ? Theme.accent : Theme.line;
     background: selected ? Theme.selected : Theme.card;
     VerticalLayout {
-        padding: 12px;
-        spacing: 4px;
+        padding: 8px;
+        spacing: 2px;
         alignment: start;
         Text {
             text: root.title;
             font-weight: 600;
+            font-size: 13px;
             color: Theme.ink;
         }
         Text {
@@ -167,7 +182,7 @@ export component ProgressBlock inherits VerticalLayout {
     in property <float> value;
     in property <string> label;
     callback cancel;
-    spacing: 8px;
+    spacing: 4px;
     vertical-stretch: 0;
     alignment: start;
     ProgressIndicator {
@@ -177,17 +192,18 @@ export component ProgressBlock inherits VerticalLayout {
     }
     HorizontalLayout {
         spacing: 8px;
-        height: 36px;
+        height: 30px;
         vertical-stretch: 0;
         Text {
             text: root.label;
             color: Theme.muted;
+            font-size: 12px;
             vertical-alignment: center;
             horizontal-stretch: 1;
         }
         Button {
             text: "Cancel";
-            height: 36px;
+            height: 28px;
             clicked => {
                 root.cancel();
             }
@@ -203,35 +219,36 @@ export component ResultBlock inherits Rectangle {
     callback elevate;
     vertical-stretch: 0;
     background: Theme.card;
-    border-radius: 10px;
+    border-radius: 8px;
     border-width: 1px;
     border-color: Theme.line;
     VerticalLayout {
-        padding: 12px;
-        spacing: 8px;
+        padding: 8px;
+        spacing: 6px;
         alignment: start;
         Text {
             text: root.text;
             color: Theme.ink;
+            font-size: 12px;
             wrap: word-wrap;
         }
         if root.show-defrag: HorizontalLayout {
-            height: 36px;
+            height: 28px;
             vertical-stretch: 0;
             Button {
                 text: "Rewrite contiguous";
-                height: 36px;
+                height: 28px;
                 clicked => {
                     root.defrag();
                 }
             }
         }
         if root.show-elevate: HorizontalLayout {
-            height: 36px;
+            height: 28px;
             vertical-stretch: 0;
             Button {
                 text: "Restart as Administrator";
-                height: 36px;
+                height: 28px;
                 clicked => {
                     root.elevate();
                 }
@@ -242,15 +259,16 @@ export component ResultBlock inherits Rectangle {
 
 export component SuffixBadge inherits Rectangle {
     in property <string> text;
-    width: 72px;
-    height: 36px;
+    width: 56px;
+    height: 30px;
     vertical-stretch: 0;
-    border-radius: 6px;
+    border-radius: 4px;
     background: Theme.selected;
     Text {
         text: root.text;
         color: Theme.accent;
         font-weight: 600;
+        font-size: 12px;
         horizontal-alignment: center;
         vertical-alignment: center;
     }

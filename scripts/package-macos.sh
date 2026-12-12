@@ -98,6 +98,30 @@ sign_app() {
   fi
 }
 
+make_icns() {
+  local source="$1"
+  local dest="$2"
+  if [[ ! -f "${source}" ]]; then
+    echo "Missing ${source}." >&2
+    exit 1
+  fi
+  local iconset="${WORK_DIR}/AppIcon.iconset"
+  rm -rf "${iconset}"
+  mkdir -p "${iconset}"
+  sips -z 16 16 "${source}" --out "${iconset}/icon_16x16.png" >/dev/null
+  sips -z 32 32 "${source}" --out "${iconset}/icon_16x16@2x.png" >/dev/null
+  sips -z 32 32 "${source}" --out "${iconset}/icon_32x32.png" >/dev/null
+  sips -z 64 64 "${source}" --out "${iconset}/icon_32x32@2x.png" >/dev/null
+  sips -z 128 128 "${source}" --out "${iconset}/icon_128x128.png" >/dev/null
+  sips -z 256 256 "${source}" --out "${iconset}/icon_128x128@2x.png" >/dev/null
+  sips -z 256 256 "${source}" --out "${iconset}/icon_256x256.png" >/dev/null
+  sips -z 512 512 "${source}" --out "${iconset}/icon_256x256@2x.png" >/dev/null
+  sips -z 512 512 "${source}" --out "${iconset}/icon_512x512.png" >/dev/null
+  sips -z 1024 1024 "${source}" --out "${iconset}/icon_512x512@2x.png" >/dev/null
+  iconutil -c icns "${iconset}" -o "${dest}"
+  rm -rf "${iconset}"
+}
+
 zip_app() {
   local app="$1"
   local archive="$2"
@@ -152,6 +176,8 @@ make_dmg() {
     "${dmg}"
   rm -rf "${stage}"
 }
+
+make_icns "${ROOT_DIR}/assets/icon.png" "${APP_DIR}/Contents/Resources/AppIcon.icns"
 
 ZIP_PATH="${DIST_DIR}/iodd-drive-tool-${LABEL}-macos-${ARCH_LABEL}.zip"
 DMG_PATH="${DIST_DIR}/iodd-drive-tool-${LABEL}-macos-${ARCH_LABEL}.dmg"

@@ -338,12 +338,7 @@ pub fn execute_conversion<F: FnMut(Progress) + ?Sized>(
         })));
     }
     if let ConvertOp::RewriteContiguous = &request.op {
-        let outcome = rewrite_contiguous(&request.source, cancel, progress)?;
-        return Ok(ConvertOutcome {
-            path: request.source.clone(),
-            fragments: Some(outcome.fragments),
-            fragment_error: None,
-        });
+        return rewrite_into(request, &inspection, cancel, progress);
     }
 
     let stem = normalize_stem(&request.output_stem);
@@ -436,8 +431,59 @@ fn rename_file(
     if destination.exists() && !overwrite {
         return Err(Error::AlreadyExists(destination.to_path_buf()));
     }
-    crate::platform::replace_file(source, destination)?;
+    if same_directory(source, destination) {
+        crate::platform::replace_file(source, destination)?;
+        return finish_existing(destination);
+    }
+    // A different folder gets a copy. The source file stays where it is.
+    ensure_destination_dir(destination)?;
+    std::fs::copy(source, destination)?;
     finish_existing(destination)
+}
+
+fn rewrite_into<F: FnMut(Progress) + ?Sized>(
+    request: &ConvertRequest,
+    inspection: &crate::core::detect::Inspection,
+    cancel: &AtomicBool,
+    progress: &mut F,
+) -> Result<ConvertOutcome, Error> {
+    let stem = normalize_stem(&request.output_stem);
+    validate_stem(&stem).map_err(Error::invalid)?;
+    let extension = request.op.extension(&inspection.extension).to_string();
+    let destination = request.output_dir.join(file_name(&stem, &extension));
+    if destination == request.source {
+        let outcome = rewrite_contiguous(&request.source, cancel, progress)?;
+        return Ok(ConvertOutcome {
+            path: request.source.clone(),
+            fragments: Some(outcome.fragments),
+            fragment_error: None,
+        });
+    }
+    if destination.exists() && !request.overwrite {
+        return Err(Error::AlreadyExists(destination));
+    }
+    ensure_destination_dir(&destination)?;
+    std::fs::copy(&request.source, &destination)?;
+    let outcome = rewrite_contiguous(&destination, cancel, progress)?;
+    Ok(ConvertOutcome {
+        path: destination,
+        fragments: Some(outcome.fragments),
+        fragment_error: None,
+    })
+}
+
+fn same_directory(source: &Path, destination: &Path) -> bool {
+    match (source.parent(), destination.parent()) {
+        (Some(source_dir), Some(dest_dir)) => source_dir == dest_dir,
+        _ => false,
+    }
+}
+
+fn ensure_destination_dir(destination: &Path) -> Result<(), Error> {
+    match destination.parent() {
+        Some(dir) if dir.is_dir() => Ok(()),
+        _ => Err(Error::invalid("Choose a destination folder that exists.")),
+    }
 }
 
 fn output_size(inspection: &Inspection, op: &ConvertOp) -> Result<u64, Error> {

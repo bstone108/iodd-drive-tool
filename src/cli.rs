@@ -25,7 +25,62 @@ iodd-drive-tool --version
 ";
 
 pub fn wants_gui(args: &[String]) -> bool {
-    matches!(args.get(1).map(String::as_str), None | Some("--gui"))
+    matches!(
+        args.get(1).map(String::as_str),
+        None | Some("--gui") | Some("--auto-create")
+    )
+}
+
+/// Fields the elevated process restores before it creates the image.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AutoCreate {
+    pub kind: ImageKind,
+    pub size_text: String,
+    pub directory: PathBuf,
+    pub stem: String,
+    pub clear_space: bool,
+}
+
+pub fn parse_auto_create(args: &[String]) -> Result<Option<AutoCreate>, Error> {
+    if !args.iter().any(|arg| arg == "--auto-create") {
+        return Ok(None);
+    }
+    let kind = parse_kind(required(args, "--kind")?.as_str())?;
+    let size_text = required(args, "--size")?;
+    let directory = PathBuf::from(required(args, "--output-dir")?);
+    let stem = required(args, "--name")?;
+    let clear_space = !flag(args, "--no-clear-space");
+    Ok(Some(AutoCreate {
+        kind,
+        size_text,
+        directory,
+        stem,
+        clear_space,
+    }))
+}
+
+pub fn auto_create_args(auto: &AutoCreate) -> Vec<String> {
+    let kind = match auto.kind {
+        ImageKind::Flash => "flash",
+        ImageKind::Hard => "hard",
+        ImageKind::Floppy => "floppy",
+    };
+    vec![
+        "--auto-create".into(),
+        "--kind".into(),
+        kind.into(),
+        "--size".into(),
+        auto.size_text.clone(),
+        "--output-dir".into(),
+        auto.directory.display().to_string(),
+        "--name".into(),
+        auto.stem.clone(),
+        if auto.clear_space {
+            "--clear-space".into()
+        } else {
+            "--no-clear-space".into()
+        },
+    ]
 }
 
 pub fn run(args: &[String]) -> Result<(), Error> {
@@ -188,4 +243,26 @@ fn required(args: &[String], name: &str) -> Result<String, Error> {
 
 fn flag(args: &[String], name: &str) -> bool {
     args.iter().any(|arg| arg == name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn auto_create_round_trips_the_pending_form() {
+        let pending = AutoCreate {
+            kind: ImageKind::Hard,
+            size_text: "8 GiB".into(),
+            directory: PathBuf::from(r"D:\My Images"),
+            stem: "VirtualDrive".into(),
+            clear_space: false,
+        };
+        let mut args = vec!["iodd-drive-tool".into()];
+        args.extend(auto_create_args(&pending));
+        assert!(wants_gui(&args));
+        assert!(!wants_gui(&["iodd-drive-tool".into(), "create".into()]));
+        let parsed = parse_auto_create(&args).unwrap().unwrap();
+        assert_eq!(parsed, pending);
+    }
 }

@@ -46,13 +46,17 @@ Long disk work runs on a background thread. Progress (bytes written, percentage,
 3. Choose a folder. The tool shows free space and the host filesystem (NTFS, exFAT, FAT32, APFS, ext4, and the other names it recognizes).
 4. Type a file name. The extension is a fixed suffix.
 
+The Create tab can clear a contiguous free run before writing. On an NTFS volume, **Run as admin? (faster image creation)** asks Windows to relaunch elevated and finish the image with `SetFileValidData`, zeroing the first 2 MiB and the last 64 KiB so a stale partition table cannot remain. If elevation is declined, the same click falls back to a normal zero fill. The box is forced on when the process is already elevated on NTFS, and it stays off for exFAT, FAT32, and other systems.
+
 Create stays disabled, with a reason, when the name is empty or invalid, the size does not fit in free space, the file would be at least 4 GiB on FAT32, or the folder already has 32 items and the file is new. An existing file asks before it is overwritten.
 
 The file is preallocated to its full size (Windows `SetFileInformationByHandle(FileAllocationInfo)` and `SetEndOfFile`, Linux `fallocate`, macOS `F_PREALLOCATE` with `F_ALLOCATECONTIG | F_ALLOCATEALL`), then filled with zeros in 8 MiB chunks. `.vhd` and `.rmd` get a 512-byte big-endian fixed VHD footer: cookie `conectix`, features `0x00000002`, version `0x00010000`, data offset `0xFFFFFFFFFFFFFFFF`, seconds since 2000-01-01 UTC, creator `win ` / `0x000A0000` / `0x5769326B`, size N, spec CHS geometry, disk type 2, a random UUID, and a one's-complement checksum. The tool syncs, renames the temp file into place, and reports `Contiguous (1 extent) ✓` or the fragment count, with a one-click contiguous rewrite when the file is fragmented.
 
 ## Convert
 
-Load a file with the picker or paste a path. Detection reads the contents:
+Load a file with the picker or paste a path. The destination folder starts as the source file's folder and can be changed to any other folder. Rename and structural conversions write the new file there and leave the original in place. A same-folder rename still changes the extension in place.
+
+Detection reads the contents:
 
 - VHD footer at the last 512 bytes, and a legacy 511-byte footer, including the checksum and disk type (2 fixed, 3 dynamic with a `cxsparse` header, 4 differencing).
 - `vhdxfile`, sparse VMDK `KDMV`, and a VMDK text descriptor.
@@ -62,6 +66,8 @@ Load a file with the picker or paste a path. Detection reads the contents:
 The summary shows format, virtual size, contents, iODD role, and fragment count. Only viable actions are listed.
 
 **Rename, no copy**
+
+A different destination folder copies the bytes and leaves the source file in place. The same folder still renames the extension.
 
 - Fixed VHD `.vhd` ↔ `.rmd`
 - A fixed VHD renamed to `.vmdk` → `.vhd` or `.rmd`
@@ -121,6 +127,8 @@ sudo apt install pkg-config libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev li
 Windows and macOS use the system windowing libraries. The release binary on Windows is one `.exe`. macOS release builds are separate arm64 and x86_64 `.app` bundles, each in a zip and a dmg. They are not universal.
 
 The shipped version string is `IODD_RELEASE_VERSION` when that environment variable is set at compile time. Otherwise the binary reports `VERSION.txt`.
+
+A release build checks GitHub shortly after startup. A newer build is downloaded, checked against `SHA256SUMS`, and offered with **Relaunch to update**. `0.0.0-dev` does not download on startup; **Check for updates** in About still reports the latest tag. The client is `ureq` with rustls and the Mozilla root bundle, so the Windows exe does not need OpenSSL or an extra DLL. The window icon is compiled in from `assets/icon.png`. Windows also embeds `assets/icon.ico` in the exe. macOS packaging builds `AppIcon.icns` into the app bundle.
 
 ## Versioning
 
