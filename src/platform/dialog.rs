@@ -6,6 +6,7 @@
 //! keep the native dialog.
 
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "linux")]
 use std::process::Command;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -79,6 +80,7 @@ fn pick_folder_portal(title: &str, start: Option<&Path>) -> FolderPick {
     }
 }
 
+#[cfg(any(target_os = "linux", test))]
 pub(crate) fn zenity_folder_args(title: &str, start: Option<&Path>) -> Vec<String> {
     let mut args = vec![
         "--file-selection".to_string(),
@@ -97,6 +99,7 @@ pub(crate) fn zenity_folder_args(title: &str, start: Option<&Path>) -> Vec<Strin
     args
 }
 
+#[cfg(any(target_os = "linux", test))]
 pub(crate) fn kdialog_folder_args(title: &str, start: Option<&Path>) -> Vec<String> {
     let mut args = vec!["--getexistingdirectory".to_string()];
     match start.filter(|path| path.is_dir()) {
@@ -108,6 +111,7 @@ pub(crate) fn kdialog_folder_args(title: &str, start: Option<&Path>) -> Vec<Stri
     args
 }
 
+#[cfg(any(target_os = "linux", test))]
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum ToolRun {
     Selected(PathBuf),
@@ -115,6 +119,7 @@ pub(crate) enum ToolRun {
     Failed(String),
 }
 
+#[cfg(any(target_os = "linux", test))]
 pub(crate) fn interpret_dialog_exit(code: Option<i32>, stdout: &[u8], stderr: &[u8]) -> ToolRun {
     let path = selection_from_stdout(stdout);
     if code == Some(0) {
@@ -133,6 +138,7 @@ pub(crate) fn interpret_dialog_exit(code: Option<i32>, stdout: &[u8], stderr: &[
     ToolRun::Failed(PICKER_UNAVAILABLE.to_string())
 }
 
+#[cfg(any(target_os = "linux", test))]
 fn dialog_failed(stderr: &str) -> bool {
     stderr.contains("display")
         || stderr.contains("cannot open")
@@ -140,6 +146,7 @@ fn dialog_failed(stderr: &str) -> bool {
         || stderr.contains("error")
 }
 
+#[cfg(any(target_os = "linux", test))]
 pub(crate) fn selection_from_stdout(stdout: &[u8]) -> Option<PathBuf> {
     let text = String::from_utf8_lossy(stdout);
     let path = text.trim();
