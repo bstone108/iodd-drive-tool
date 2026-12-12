@@ -16,6 +16,7 @@ pub mod names;
 pub mod planner;
 pub mod progress;
 pub mod size;
+pub mod updater;
 pub mod validate;
 pub mod vhd;
 

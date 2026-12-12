@@ -9,8 +9,17 @@ readme = "README.md"
 publish = false
 
 [dependencies]
+# ureq's `tls` feature is rustls + ring + webpki-roots. It is not native-tls
+# and not aws-lc-rs, so the static Windows exe and the Linux ARM64 build stay
+# free of OpenSSL and of a CMake C toolchain.
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 libc = "0.2"
 rfd = { version = "0.15.3", default-features = false, features = ["xdg-portal", "async-std"] }
+serde = { version = "1", default-features = false, features = ["derive", "std"] }
+serde_json = { version = "1", default-features = false, features = ["std"] }
+sha2 = "0.10"
+tar = "0.4"
+ureq = { version = "2.12.1", default-features = false, features = ["tls"] }
 slint = { version = "1.19.1", default-features = false, features = [
     "std",
     "compat-1-2",
@@ -32,6 +41,7 @@ windows-sys = { version = "0.59", features = [
 ] }
 
 [build-dependencies]
+embed-resource = "3"
 slint-build = "1.19.1"
 
 [dev-dependencies]

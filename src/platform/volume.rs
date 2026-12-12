@@ -64,16 +64,64 @@ pub fn elevation() -> Elevation {
 }
 
 pub fn relaunch_elevated() -> Result<(), Error> {
+    relaunch_elevated_with_args(&[])
+}
+
+/// Quote arguments the way `CommandLineToArgvW` parses them.
+pub fn windows_argument_line(args: &[String]) -> String {
+    args.iter()
+        .map(|arg| quote_windows_arg(arg))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+pub fn relaunch_elevated_with_args(args: &[String]) -> Result<(), Error> {
     #[cfg(windows)]
     {
-        relaunch_windows()
+        let line = if args.is_empty() {
+            None
+        } else {
+            Some(windows_argument_line(args))
+        };
+        relaunch_windows(line.as_deref())
     }
     #[cfg(not(windows))]
     {
+        let _ = args;
         Err(Error::unsupported(
-            "Elevation is only required for the Windows in-place cluster move.",
+            "Elevation is only available on Windows.",
         ))
     }
+}
+
+fn quote_windows_arg(arg: &str) -> String {
+    if !arg.is_empty()
+        && !arg
+            .chars()
+            .any(|ch| matches!(ch, ' ' | '\t' | '\n' | '\r' | '"'))
+    {
+        return arg.to_string();
+    }
+    let mut quoted = String::from('"');
+    let mut slashes = 0usize;
+    for ch in arg.chars() {
+        match ch {
+            '\\' => slashes += 1,
+            '"' => {
+                quoted.extend(std::iter::repeat_n('\\', slashes * 2 + 1));
+                quoted.push('"');
+                slashes = 0;
+            }
+            _ => {
+                quoted.extend(std::iter::repeat_n('\\', slashes));
+                quoted.push(ch);
+                slashes = 0;
+            }
+        }
+    }
+    quoted.extend(std::iter::repeat_n('\\', slashes * 2));
+    quoted.push('"');
+    quoted
 }
 
 fn free_bytes(path: &Path) -> Result<u64, Error> {
@@ -289,19 +337,25 @@ fn token_is_elevated() -> bool {
 }
 
 #[cfg(windows)]
-fn relaunch_windows() -> Result<(), Error> {
+fn relaunch_windows(parameters: Option<&str>) -> Result<(), Error> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::UI::Shell::ShellExecuteW;
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
     let exe = std::env::current_exe()?;
     let wide: Vec<u16> = exe.as_os_str().encode_wide().chain(Some(0)).collect();
     let verb: Vec<u16> = "runas".encode_utf16().chain(Some(0)).collect();
+    let wide_params =
+        parameters.map(|text| text.encode_utf16().chain(Some(0)).collect::<Vec<u16>>());
+    let params_ptr = wide_params
+        .as_ref()
+        .map(|units| units.as_ptr())
+        .unwrap_or(std::ptr::null());
     let code = unsafe {
         ShellExecuteW(
             std::ptr::null_mut(),
             verb.as_ptr(),
             wide.as_ptr(),
-            std::ptr::null(),
+            params_ptr,
             std::ptr::null(),
             SW_SHOWNORMAL,
         )
@@ -318,6 +372,21 @@ fn relaunch_windows() -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_quoting_wraps_paths_that_contain_spaces() {
+        let line = windows_argument_line(&[
+            "--auto-create".into(),
+            "--size".into(),
+            "8 GiB".into(),
+            "--output-dir".into(),
+            r"D:\My Images".into(),
+        ]);
+        assert_eq!(
+            line,
+            r#"--auto-create --size "8 GiB" --output-dir "D:\My Images""#
+        );
+    }
 
     #[test]
     fn filesystem_names_map_to_the_labels_the_ui_shows() {
