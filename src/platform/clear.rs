@@ -57,6 +57,7 @@ impl ClearWording {
         }
     }
 
+    #[cfg(not(windows))]
     fn unsupported(self) -> String {
         format!(
             "Pre-clearing volume free space is only available on Windows volumes. OS contiguous preallocation will still be attempted {}.",
